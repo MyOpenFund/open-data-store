@@ -99,8 +99,8 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
 `instrument_identifiers`, `fetch_log`) whose `source_code` has no row in the published `sources`
 dataset is **not published**. It is not quarantined either: it stays pending in `landing/`, the
 run report carries an error `{"batch_id": ..., "error": "undeclared_source:[...]"}` (exit status
-1, degraded), and a later run publishes it once the declaration is published. Within one run the
-`sources` batches publish first, so a declaration landed with its rows is enough. company-corpus's
+1, errors in the run report, not a fatal stop), and a later run publishes it once the declaration
+is published. Within one run the `sources` batches publish first, so a declaration landed with its rows is enough. company-corpus's
 contracts are not checked. The six market contracts keep their fingerprints and approvals.
 
 **Upgrading an existing 0.2.0 store** (for example the NAS stack):
@@ -117,8 +117,8 @@ contracts are not checked. The six market contracts keep their fingerprints and 
 4. Only then land new market batches (and start again for any batches left pending).
 
 Otherwise (market batches landed before their declarations, or `sources` not approved yet): the
-run does not fail fatally and quarantines nothing; each such batch stays in `landing/` with an
-`undeclared_source:[...]` error in the run report. To recover, approve `sources`, land and publish
+run exits with status 1 (errors in the run report), not a fatal stop, and quarantines nothing;
+each such batch stays in `landing/` with an `undeclared_source:[...]` error in the run report. To recover, approve `sources`, land and publish
 the missing declarations, and start again: the pending batches publish. If a `sources` batch
 fails on infrastructure in a run, its dependents are deferred the same way, with an error starting
 `deferred: sources batch failed in this run`; the next run publishes both.

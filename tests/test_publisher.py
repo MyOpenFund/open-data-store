@@ -1451,7 +1451,7 @@ def test_market_batch_with_undeclared_code_stays_pending(approved):
     rep = publish_pending(approved, now=NOW)
     assert not rep.published and not rep.quarantined
     assert rep.errors == [{"batch_id": ref.batch_id, "error": "undeclared_source:['my_broker']"}]
-    assert rep.exit_code == 1  # degraded, like a deferred batch
+    assert rep.exit_code == 1  # errors in the run report, not a fatal stop (like DEFERRED)
     assert ref.path.is_dir()  # left in landing: a later run publishes it
 
 
