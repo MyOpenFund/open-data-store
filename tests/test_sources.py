@@ -148,3 +148,65 @@ def test_two_declarations_of_one_code_in_one_batch_refused(tmp_path):
     table = sources_table([_src("a", "one"), _src("a", "two")], known_at=t0)
     with pytest.raises(BatchInvalid, match="duplicate_natural_key"):
         write_batch(SOURCES, table, landing_root=tmp_path, run_id="r", producer="t", now=t0)
+
+
+def _declare_at(cfg, info, known_at, run_id):
+    from conftest import NOW
+
+    from open_data_store.contracts.standard.sources import SOURCES
+    from open_data_store.publisher import approve_contract
+    from open_data_store.writer import write_batch
+
+    approve_contract(cfg, SOURCES, "test")
+    write_batch(
+        SOURCES,
+        sources.sources_table([info], known_at=known_at),
+        landing_root=cfg.landing,
+        run_id=run_id,
+        producer="test",
+        now=NOW,
+    )
+
+
+def test_published_sources_latest_and_as_of(approved):
+    from conftest import NOW, ts
+
+    from open_data_store.publisher import publish_pending
+    from open_data_store.reader import Store
+
+    t1, t2 = ts("2026-01-01T00:00:00"), ts("2026-03-01T00:00:00")
+    _declare_at(approved, SourceInfo("my_broker", "old terms"), t1, "r1")
+    _declare_at(approved, SourceInfo("my_broker", "new terms"), t2, "r2")
+    assert publish_pending(approved, now=NOW).exit_code == 0
+    with Store.open(approved) as s:
+        assert sources.published_sources(s)["my_broker"].licence == "new terms"
+        mid = sources.published_sources(s, as_of=ts("2026-02-01T00:00:00"))
+        assert mid["my_broker"].licence == "old terms"
+        assert sources.published_sources(s, as_of=ts("2025-01-01T00:00:00")) == {}
+
+
+def test_published_sources_empty_when_not_published(approved):
+    from open_data_store.reader import Store
+
+    with Store.open(approved) as s:
+        assert sources.published_sources(s) == {}
+
+
+def test_describe_sources_stored_wins_and_marks_undeclared(approved, monkeypatch):
+    from conftest import NOW, ts
+
+    from open_data_store.publisher import publish_pending
+    from open_data_store.reader import Store
+
+    monkeypatch.setattr(
+        sources,
+        "discover_sources",
+        lambda extra=None: {"massive": SourceInfo("massive", "adapter terms")},
+    )
+    assert sources.describe_sources() == {"massive": SourceInfo("massive", "adapter terms")}
+    _declare_at(approved, SourceInfo("massive", "stored terms"), ts("2026-01-01T00:00:00"), "r1")
+    assert publish_pending(approved, now=NOW).exit_code == 0
+    with Store.open(approved) as s:
+        got = sources.describe_sources(s, present=["legacy", "massive"])
+    assert got["massive"].licence == "stored terms"
+    assert got["legacy"] is None

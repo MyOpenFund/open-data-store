@@ -142,3 +142,34 @@ def infos_from_table(table: pa.Table) -> dict[str, SourceInfo]:
         )
         for code, (_, r) in latest.items()
     }
+
+
+def published_sources(store, *, as_of: datetime | None = None) -> dict[str, SourceInfo]:
+    """The declarations stored in the ``sources`` dataset, latest per code as known at ``as_of``
+    (default now, UTC). Empty when the dataset is not approved or not yet published."""
+    from datetime import UTC
+
+    from open_data_store.contracts.standard.sources import SOURCES
+    from open_data_store.reader.api import UnknownDataset
+
+    if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
+        raise ValueError("as_of must be a timezone-aware datetime")
+    dataset = SOURCES.table_name
+    try:
+        if not store.is_published(dataset):
+            return {}
+    except UnknownDataset:
+        return {}
+    table = store.read_asof(dataset, as_of or datetime.now(UTC))
+    return infos_from_table(table.select(SOURCES.schema.names))
+
+
+def describe_sources(store=None, *, present: Iterable[str] = ()) -> dict[str, SourceInfo | None]:
+    """Declarations by code: installed adapters' (``discover_sources``), overridden by the stored
+    ones when a ``store`` is given. Each code in ``present`` that nobody declares maps to None."""
+    out: dict[str, SourceInfo | None] = dict(discover_sources())
+    if store is not None:
+        out.update(published_sources(store))
+    for code in present:
+        out.setdefault(code, None)
+    return out

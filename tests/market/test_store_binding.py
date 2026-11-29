@@ -13,6 +13,7 @@ from open_data_store.contracts.standard.market import (
     MARKET_CONTRACTS,
     PRICES,
 )
+from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.market.store import MarketInputs, load_market_inputs
 from open_data_store.publisher import approve_contract, publish_pending
 from open_data_store.reader import Store
@@ -167,3 +168,31 @@ def test_each_contract_is_read_at_its_own_major(approved):
     with Store.open(approved) as s:
         got = load_market_inputs(s, as_of=LATE)
     assert got.prices.column("source_code").to_pylist() == ["massive"]
+
+
+def test_load_market_inputs_returns_every_source(approved):
+    approve_contract(approved, PRICES, "test")
+    declare(approved, "massive", "my_broker")
+    land(
+        approved,
+        PRICES,
+        [
+            price_row(),
+            price_row(source_code="my_broker", source_symbol="MYB"),
+            price_row(source_code="legacy", source_symbol="LEG"),
+        ],
+    )
+    # "legacy" is undeclared: such rows predate 0.3.0, so publish with the check switched off.
+    legacy = {
+        (c.name, c.major): dataclasses.replace(c, requires_declared_source=False)
+        for c in MARKET_CONTRACTS
+    }
+    legacy[(SOURCES.name, SOURCES.major)] = SOURCES
+    assert publish_pending(approved, now=NOW, contracts=legacy).exit_code == 0
+    with Store.open(approved) as s:
+        got = load_market_inputs(s, as_of=LATE)
+    assert sorted(got.prices.column("source_code").to_pylist()) == [
+        "legacy",
+        "massive",
+        "my_broker",
+    ]

@@ -102,11 +102,24 @@ where corporate actions are missing; never mixed into `prices`),
 of provider symbols and FIGI/ISIN/CIK to an opaque `mof:` instrument id) and `fetch_log` (what was
 fetched, with its status). Approve them on a store before producers publish.
 
-**Source registry.** Sources are declared through the `open_data_store.sources` entry-point group
-(`SourceInfo`: licence, terms URL, attribution, the nullable flags `redistribution`,
-`public_display` and `ml_training`, and `origin` `adapter`, `file` or `operator`; `code` is
-lowercase, `[a-z][a-z0-9_]{0,62}`). A declaration is descriptive: readers never filter rows by
-source, and `Store.read_asof` and `load_market_inputs` return the rows of every source.
+**Sources: declared, never enforced.** One install has one owner, and everything in the owner's
+base is readable by the owner: licences are the owner's responsibility, so the tools record them
+and never enforce them. A declaration is stored in the `sources` dataset (contract `sources`, one
+row per code and vintage) and arrives through the `open_data_store.sources` entry-point group
+(adapters) or from a file (`sources_table`). The publisher refuses market rows whose `source_code`
+is not declared; readers (`Store.read_asof`, `load_market_inputs`) filter nothing.
+`published_sources(store, as_of=None)` reads the declarations; `describe_sources(store, present=...)`
+merges them with installed adapters' and gives `None` for undeclared codes.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `code` | str, `[a-z][a-z0-9_]{0,62}` | Chosen by the declarer |
+| `licence` | str, required | What the declarer says the terms are |
+| `terms_url`, `attribution` | str, may be empty | |
+| `redistribution` | bool or null | Allowed to share the data; null = not stated |
+| `public_display` | bool or null | Allowed to show it publicly |
+| `ml_training` | bool or null | Allowed to train models on it |
+| `origin` | `adapter`, `file` or `operator` | Which door declared it |
 
 **Recipes** are pure functions over Arrow tables (extra `pip install "myopenfund-open-data-store[recipes]"`).
 Signatures, from the submodules `market.membership`, `market.returns`, `market.coverage`,

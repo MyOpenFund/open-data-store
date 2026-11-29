@@ -80,6 +80,16 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## 0.3.0: user sources
+
+Breaking, in two signatures. `SourceInfo` loses `access`, `no_public_display` and
+`no_ml_training`; it takes `licence`, `terms_url`, `attribution`, the nullable flags
+`redistribution`, `public_display`, `ml_training`, and `origin`. `load_market_inputs` loses
+`allowed_restricted`, and `sources.filter_sources` is gone: no reader filters by source. New
+standard contract `sources` (approve it with the market contracts); the publisher quarantines
+market rows whose `source_code` has no declaration, so declare sources before (or in the same
+run as) the rows. Rows landed before 0.3.0 stay readable; republish nothing.
+
 ## 0.2.0: market data
 
 No migration. Existing contracts, fingerprints, approvals and batches are unchanged. The six new
