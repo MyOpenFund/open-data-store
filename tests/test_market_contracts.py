@@ -16,6 +16,8 @@ from open_data_store.contracts.standard import (
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
     FETCH_LOG,
+    INDEX_CALENDAR,
+    INDEX_CHANGES,
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
     LINK_REASONS,
@@ -35,7 +37,7 @@ FINGERPRINTS_BEFORE = {
 
 # The six market contracts at 1.0.0 (fetch_log with a nullable requested range). A change here is
 # a new MAJOR, or a MINOR the publisher accepts: never an edit of this dict alone.
-MARKET_FINGERPRINTS = {
+MARKET_FINGERPRINTS_V1 = {
     "prices": "2ac2c813d515a3b3c3fdbba8ee6b5b700078acbb25fcadf6a8c9b67e740559c8",
     "corporate_actions": "1d5dbb8cdcb23e913d4756a7fda325eedd5c769c5073fba7b011f6cda0ad72f4",
     "vendor_total_return": "e0fd9d4f6c84553829d9f7f9896ff6f288cb850492e522f0ac0e04065856b7c0",
@@ -46,11 +48,44 @@ MARKET_FINGERPRINTS = {
 
 
 def test_market_fingerprints_pinned():
-    assert {c.name: c.fingerprint() for c in MARKET_CONTRACTS} == MARKET_FINGERPRINTS
+    six = {c.name: c.fingerprint() for c in MARKET_CONTRACTS if c.name in MARKET_FINGERPRINTS_V1}
+    assert six == MARKET_FINGERPRINTS_V1
+
+
+def test_new_contracts_pinned():
+    assert INDEX_CALENDAR.fingerprint() == (
+        "13a050e4bf6b9ffb36ee97b8ec9b788e88450f1087397d024744132484aa51c0"
+    )
+    assert INDEX_CHANGES.fingerprint() == (
+        "cc932513608ac4b7a682a2cddbc48bf105df6205fc4d3571551f9f23a4498010"
+    )
+
+
+def test_calendar_natural_key_and_vocabularies():
+    assert INDEX_CALENDAR.natural_key == ("source_code", "index_code", "event_type", "valid_date")
+    assert INDEX_CALENDAR.column("event_type").allowed == ("review", "rebalance")
+    assert INDEX_CALENDAR.column("status").allowed == ("verified", "rule", "projected")
+    assert INDEX_CHANGES.column("change").allowed == ("add", "remove")
+
+
+def test_changes_natural_key():
+    assert INDEX_CHANGES.natural_key == (
+        "source_code",
+        "index_code",
+        "snapshot_source_code",
+        "source_symbol",
+        "change",
+        "valid_date",
+    )
+
+
+def test_new_contracts_are_market_contracts():
+    assert {INDEX_CALENDAR, INDEX_CHANGES} <= set(MARKET_CONTRACTS)
+    assert INDEX_CALENDAR.requires_declared_source and INDEX_CHANGES.requires_declared_source
 
 
 def test_market_contracts_validate():
-    assert len(MARKET_CONTRACTS) == 6
+    assert len(MARKET_CONTRACTS) == 8
     for c in MARKET_CONTRACTS:
         validate_contract(c)
 
