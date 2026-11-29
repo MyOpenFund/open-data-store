@@ -7,7 +7,12 @@ import pyarrow as pa
 import pytest
 from conftest import identifier_row, snapshot_row, table
 
-from open_data_store.contracts.standard.market import INDEX_SNAPSHOTS, INSTRUMENT_IDENTIFIERS
+from open_data_store.contracts.standard.market import (
+    INDEX_CALENDAR,
+    INDEX_CHANGES,
+    INDEX_SNAPSHOTS,
+    INSTRUMENT_IDENTIFIERS,
+)
 from open_data_store.market.membership import membership_intervals, unresolved_members
 
 M1 = "mof:" + "1" * 32
@@ -501,3 +506,330 @@ def test_unresolved_valid_to_follows_the_interval_rules():
     assert valid_to(date(2020, 7, 1)) == [date(2020, 3, 16)]  # gap capped at 45 days
     iv = membership_intervals(snaps, ids, as_of=_at(date(2020, 7, 1), 12), **kw)
     assert _rows(iv)[0] == (M1, date(2020, 1, 31), date(2020, 3, 16), "srcx")
+
+
+# --- boundary dates: index_calendar and index_changes ------------------------------------------
+
+M4 = "mof:" + "4" * 32
+P_FEB, D_MAR = date(2020, 2, 29), date(2020, 3, 31)
+LOAD = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _cal(*events, index_code="idx1"):
+    """events: (effective_date[, overrides]). Active review rows of source calsrc."""
+    rows = []
+    for e in events:
+        d = e[0]
+        row = dict(
+            index_code=index_code,
+            event_type="review",
+            last_old_session=d - timedelta(days=3),
+            announce_date=None,
+            status="rule",
+            reference=None,
+            is_active=True,
+            known_at_basis="load_time",
+            valid_date=d,
+            known_at=LOAD,
+            known_at_kind="published",
+            source_code="calsrc",
+            source_doc_id=None,
+        )
+        row.update(e[1] if len(e) > 1 else {})
+        rows.append(row)
+    return table(INDEX_CALENDAR, rows)
+
+
+def _chg(*changes, index_code="idx1"):
+    """changes: (source_symbol, change, effective_date[, overrides]). Snapshot source srcx."""
+    rows = []
+    for c in changes:
+        row = dict(
+            index_code=index_code,
+            snapshot_source_code="srcx",
+            source_symbol=c[0],
+            change=c[1],
+            reason=None,
+            reference=None,
+            evidence_source="evsrc",
+            is_active=True,
+            known_at_basis="load_time",
+            valid_date=c[2],
+            known_at=LOAD,
+            known_at_kind="published",
+            source_code="chgsrc",
+            source_doc_id=None,
+        )
+        row.update(c[3] if len(c) > 3 else {})
+        rows.append(row)
+    return table(INDEX_CHANGES, rows)
+
+
+def _swap(p=P_FEB, d=D_MAR):
+    """Snapshots p {AAA, BBB} and d {AAA, CCC}; AAA -> M1, BBB -> M2, CCC -> M3."""
+    snaps = _snaps((p, "AAA"), (p, "BBB"), (d, "AAA"), (d, "CCC"))
+    return snaps, _ids(("srcx:AAA", M1), ("srcx:BBB", M2), ("srcx:CCC", M3))
+
+
+AS_OF = date(2020, 4, 5)
+
+
+def _cases():
+    """Fixtures of the existing tests: (snaps, ids, as_of, kwargs)."""
+    y = dict(source_code="srcy")
+    return [
+        (*_swap(), AS_OF, {}),
+        (
+            _snaps((date(2001, 1, 31), "TOKA"), (date(2001, 6, 30), "TOKA")),
+            _ids(("srcx:TOKA", M1)),
+            date(2001, 7, 1),
+            dict(staleness_days=45),
+        ),
+        (
+            _snaps(
+                (date(2020, 1, 31), "TOKA"),
+                (date(2020, 1, 31), "TOKC"),
+                (date(2020, 2, 29), "TOKC"),
+                (date(2020, 3, 31), "TOKA"),
+                (date(2020, 3, 31), "TOKC"),
+                (date(2020, 3, 31), "TOKZ"),
+            ),
+            _ids(("srcx:TOKA", M1), ("srcx:TOKC", M3)),
+            date(2020, 4, 5),
+            {},
+        ),
+        (
+            pa.concat_tables(
+                [
+                    _snaps(
+                        (date(2020, 1, 31), "TOKA"),
+                        (date(2020, 1, 31), "TOKB"),
+                        (date(2020, 2, 29), "TOKA"),
+                        (date(2020, 2, 29), "TOKB"),
+                    ),
+                    _snaps((date(2020, 1, 31), "TOKA", y)),
+                ]
+            ),
+            _ids(("srcx:TOKA", M1), ("srcx:TOKB", M2), ("srcy:TOKA", M1)),
+            date(2020, 3, 5),
+            dict(precedence=("srcy", "srcx")),
+        ),
+        (
+            _snaps(
+                (date(2020, 1, 31), "TOKZ"),
+                (date(2020, 1, 31), "TOKY"),
+                (date(2020, 2, 29), "TOKA"),
+                (date(2020, 3, 31), "TOKZ"),
+            ),
+            _ids(("srcx:TOKA", M1)),
+            date(2020, 4, 5),
+            {},
+        ),
+    ]
+
+
+def test_no_calendar_no_changes_is_unchanged():
+    empty = dict(calendar=_cal(), changes=_chg())
+    none = dict(calendar=None, changes=None)
+    for snaps, ids, as_of, kw in _cases():
+        for fn in (membership_intervals, unresolved_members):
+            base = fn(snaps, ids, index_code="idx1", as_of=_at(as_of, 12), **kw)
+            for extra in (none, empty):
+                got = fn(snaps, ids, index_code="idx1", as_of=_at(as_of, 12), **kw, **extra)
+                assert got.equals(base)
+
+
+def test_review_shifts_entry_and_exit():
+    snaps, ids = _swap()
+    out = _run(snaps, ids, AS_OF, calendar=_cal((date(2020, 3, 23),)))
+    assert _rows(out) == [
+        (M1, P_FEB, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 23), "srcx"),
+        (M3, date(2020, 3, 23), None, "srcx"),
+    ]
+
+
+def test_change_beats_review():
+    snaps, ids = _swap()
+    out = _run(
+        snaps,
+        ids,
+        AS_OF,
+        calendar=_cal((date(2020, 3, 23),)),
+        changes=_chg(("CCC", "add", date(2020, 3, 10))),
+    )
+    assert _rows(out) == [
+        (M1, P_FEB, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 23), "srcx"),
+        (M3, date(2020, 3, 10), None, "srcx"),
+    ]
+
+
+def test_change_alone_without_calendar():
+    snaps, ids = _swap()
+    out = _run(snaps, ids, AS_OF, changes=_chg(("BBB", "remove", date(2020, 3, 16))))
+    assert _rows(out) == [
+        (M1, P_FEB, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 16), "srcx"),
+        (M3, D_MAR, None, "srcx"),
+    ]
+
+
+def test_change_not_matching_a_transition_is_ignored():
+    snaps, ids = _swap()
+    changes = _chg(
+        ("AAA", "remove", date(2020, 3, 10)),  # AAA is in both snapshots
+        ("CCC", "remove", date(2020, 3, 10)),  # wrong kind: CCC enters
+        ("BBB", "add", date(2020, 3, 10)),  # wrong kind: BBB leaves
+        ("CCC", "add", P_FEB),  # not in (P, D]
+        ("BBB", "remove", date(2020, 4, 1)),  # not in (P, D]
+        ("CCC", "add", date(2020, 3, 10), dict(is_active=False)),
+        ("CCC", "add", date(2020, 3, 11), dict(index_code="idx2")),
+    )
+    assert _rows(_run(snaps, ids, AS_OF, changes=changes)) == _rows(_run(snaps, ids, AS_OF))
+
+
+def test_two_reviews_latest_applies():
+    snaps, ids = _swap()
+    out = _run(snaps, ids, AS_OF, calendar=_cal((date(2020, 3, 9),), (date(2020, 3, 23),)))
+    assert _rows(out) == [
+        (M1, P_FEB, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 23), "srcx"),
+        (M3, date(2020, 3, 23), None, "srcx"),
+    ]
+
+
+def test_review_on_snapshot_date():
+    snaps, ids = _swap()
+    out = _run(snaps, ids, AS_OF, calendar=_cal((D_MAR,), (P_FEB,)))
+    assert _rows(out) == _rows(_run(snaps, ids, AS_OF))
+
+
+def test_shift_never_extends_a_stale_snapshot():
+    p, d = date(2020, 1, 31), date(2020, 4, 30)
+    snaps, ids = _swap(p, d)
+    out = _run(snaps, ids, date(2020, 5, 5), staleness_days=45, calendar=_cal((date(2020, 3, 23),)))
+    # 2020-01-31 + 45 days = 2020-03-16.
+    assert _rows(out) == [
+        (M1, p, date(2020, 3, 16), "srcx"),
+        (M1, d, None, "srcx"),
+        (M2, p, date(2020, 3, 16), "srcx"),
+        (M3, date(2020, 3, 23), None, "srcx"),
+    ]
+    gap = [date(2020, 3, 16) + timedelta(days=k) for k in range(7)]
+    for r in out.to_pylist():
+        assert not any(
+            r["valid_from"] <= t and (r["valid_to"] is None or t < r["valid_to"]) for t in gap
+        )
+
+
+def test_two_symbols_one_instrument_takes_extreme_boundary():
+    snaps = _snaps(
+        (P_FEB, "AAA"),
+        (P_FEB, "BBB"),
+        (P_FEB, "BBC"),
+        (D_MAR, "AAA"),
+        (D_MAR, "CCC"),
+        (D_MAR, "CCD"),
+    )
+    ids = _ids(
+        ("srcx:AAA", M1), ("srcx:BBB", M2), ("srcx:BBC", M2), ("srcx:CCC", M3), ("srcx:CCD", M3)
+    )
+    changes = _chg(
+        ("BBB", "remove", date(2020, 3, 5)),
+        ("BBC", "remove", date(2020, 3, 12)),
+        ("CCC", "add", date(2020, 3, 20)),
+        ("CCD", "add", date(2020, 3, 8)),
+    )
+    out = _run(snaps, ids, AS_OF, calendar=_cal((date(2020, 3, 23),)), changes=changes)
+    assert _rows(out) == [
+        (M1, P_FEB, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 12), "srcx"),
+        (M3, date(2020, 3, 8), None, "srcx"),
+    ]
+
+
+def test_inactive_review_is_ignored():
+    snaps, ids = _swap()
+    strict = _rows(_run(snaps, ids, AS_OF))
+    inactive = _cal((date(2020, 3, 23), dict(is_active=False)))
+    assert _rows(_run(snaps, ids, AS_OF, calendar=inactive)) == strict
+    # A later vintage retiring the event wins over the active one.
+    retired = _cal(
+        (date(2020, 3, 23),),
+        (date(2020, 3, 23), dict(is_active=False, known_at=LOAD + timedelta(days=1))),
+    )
+    assert _rows(_run(snaps, ids, AS_OF, calendar=retired)) == strict
+    # A later vintage reinstating it applies.
+    reinstated = _cal(
+        (date(2020, 3, 23), dict(is_active=False)),
+        (date(2020, 3, 23), dict(known_at=LOAD + timedelta(days=1))),
+    )
+    assert _rows(_run(snaps, ids, AS_OF, calendar=reinstated))[1] == (
+        M2,
+        P_FEB,
+        date(2020, 3, 23),
+        "srcx",
+    )
+
+
+def test_rebalance_and_other_index_events_ignored():
+    snaps, ids = _swap()
+    cal = _cal(
+        (date(2020, 3, 23), dict(event_type="rebalance")),
+        (date(2020, 3, 16),),
+    )
+    cal = pa.concat_tables([cal, _cal((date(2020, 3, 20),), index_code="idx2")])
+    assert _rows(_run(snaps, ids, AS_OF, calendar=cal)) == _rows(
+        _run(snaps, ids, AS_OF, calendar=_cal((date(2020, 3, 16),)))
+    )
+    assert _rows(_run(snaps, ids, AS_OF, calendar=cal))[1][2] == date(2020, 3, 16)
+
+
+def test_change_for_other_snapshot_source_ignored():
+    snaps, ids = _swap()
+    changes = _chg(("CCC", "add", date(2020, 3, 10), dict(snapshot_source_code="srcy")))
+    assert _rows(_run(snaps, ids, AS_OF, changes=changes)) == _rows(_run(snaps, ids, AS_OF))
+
+
+def test_unresolved_valid_to_follows_exit_rule():
+    snaps = _snaps((P_FEB, "AAA"), (P_FEB, "ZZZ"), (D_MAR, "AAA"))
+    ids = _ids(("srcx:AAA", M1))
+
+    def un(**kw):
+        out = unresolved_members(snaps, ids, index_code="idx1", as_of=_at(AS_OF, 12), **kw)
+        return [tuple(r.values()) for r in out.to_pylist()]
+
+    assert un() == [("srcx", "ZZZ", P_FEB, P_FEB, D_MAR)]
+    # first_seen names the snapshot; valid_to ends at the review.
+    assert un(calendar=_cal((date(2020, 3, 23),))) == [
+        ("srcx", "ZZZ", P_FEB, P_FEB, date(2020, 3, 23))
+    ]
+    # Stale P: the exit is capped at P + cap, never extended to the review.
+    stale = _snaps(
+        (date(2020, 1, 31), "AAA"), (date(2020, 1, 31), "ZZZ"), (date(2020, 4, 30), "AAA")
+    )
+    out = unresolved_members(
+        stale,
+        ids,
+        index_code="idx1",
+        as_of=_at(date(2020, 5, 5), 12),
+        staleness_days=45,
+        calendar=_cal((date(2020, 3, 23),)),
+    )
+    assert out.column("valid_to").to_pylist() == [date(2020, 3, 16)]
+    # A symbol still unresolved in D is untouched: it stays open.
+    both = _snaps((P_FEB, "ZZZ"), (D_MAR, "ZZZ"))
+    out = unresolved_members(
+        both, ids, index_code="idx1", as_of=_at(AS_OF, 12), calendar=_cal((date(2020, 3, 23),))
+    )
+    assert [tuple(r.values()) for r in out.to_pylist()] == [("srcx", "ZZZ", P_FEB, D_MAR, None)]
+
+
+def test_as_of_before_D_sees_no_shift():
+    snaps, ids = _swap()
+    kw = dict(calendar=_cal((date(2020, 3, 23),)), changes=_chg(("CCC", "add", date(2020, 3, 10))))
+    as_of = date(2020, 3, 25)
+    out = _run(snaps, ids, as_of, **kw)
+    assert _rows(out) == _rows(_run(snaps, ids, as_of))
+    assert _rows(out) == [(M1, P_FEB, None, "srcx"), (M2, P_FEB, None, "srcx")]

@@ -28,6 +28,29 @@ Rules:
   instrument from the same source are merged; a change of source splits the interval at the
   switch date (no gap), so each row keeps the source it came from.
 
+Boundary dates (``calendar`` follows ``INDEX_CALENDAR``, ``changes`` follows ``INDEX_CHANGES``;
+both are read latest, not as of: the latest vintage per natural key, whatever its ``known_at``):
+
+- Calendar rows used: ``index_code`` of the call, ``event_type = "review"`` and ``is_active``
+  (any ``status``). Change rows used: ``index_code`` of the call, ``snapshot_source_code`` = the
+  source of the chosen snapshot the change is read against, and ``is_active``. ``valid_date`` is
+  the effective date of both.
+- For consecutive chosen snapshots P < D, each instrument in D only (an entry) or in P only (an
+  exit) gets a boundary date b: its confirmed change of the matching kind (``add`` for an entry,
+  ``remove`` for an exit) with effective date in (P, D]; the change's symbol maps to the
+  instrument like a snapshot symbol, at D for an add (source of D) and at P for a remove (source
+  of P). Several such changes (several symbols of one instrument): the earliest add, the latest
+  remove. Otherwise the latest review effective date in (P, D]. Otherwise D, the strict rule.
+- Exit: P's run ends at min(b, P + ``staleness_days``). Entry: D's run starts at b. A stale P is
+  never extended; the gap between P + ``staleness_days`` and b stays empty.
+- Members in both P and D are untouched, and a change of an instrument that does not make the
+  matching transition in (P, D] is ignored. The first chosen snapshot has no P: no shift.
+- Only valid time moves: D is still read as of ``as_of``, so before D is known nothing shifts.
+- ``unresolved_members``: ``first_seen`` stays the snapshot date; ``valid_to`` follows the exit
+  rule for a symbol unresolved in P and not in D (same source and symbol). An unresolved symbol
+  maps to no instrument, so no change row applies to it: b is the review, else D.
+- No calendar and no changes (or empty tables): the strict rules above, unchanged.
+
 Precondition: ``asof`` selects per natural key (source, index, symbol, date), so a restated
 snapshot that merely omits a symbol leaves the old row for that symbol visible. Ingestors must
 emit an ``is_member = false`` row for every symbol a restatement removes.
@@ -38,6 +61,7 @@ from measurements on real data (spec §11).
 
 from __future__ import annotations
 
+import bisect
 import operator
 from collections import defaultdict
 from collections.abc import Sequence
@@ -47,9 +71,13 @@ from datetime import UTC, date, datetime, timedelta
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from open_data_store.contracts.standard.market import INDEX_SNAPSHOTS
-from open_data_store.market._mapping import resolve, symbol_mappings, symbol_token
-from open_data_store.market.asof import asof
+from open_data_store.contracts.standard.market import (
+    INDEX_CALENDAR,
+    INDEX_CHANGES,
+    INDEX_SNAPSHOTS,
+)
+from open_data_store.market._mapping import Mappings, resolve, symbol_mappings, symbol_token
+from open_data_store.market.asof import asof, latest
 
 __all__ = [
     "DEFAULT_STALENESS_DAYS",
@@ -167,6 +195,113 @@ def _snapshot_end(chosen: list[_Snapshot], i: int, cap: timedelta, as_of_date: d
     return None if (as_of_date - d) <= cap else d + cap
 
 
+@dataclass(frozen=True)
+class _Boundaries:
+    """Review effective dates and confirmed changes of one index, ready for lookups."""
+
+    reviews: list[date]  # sorted
+    # (snapshot_source_code, change) -> [(effective_date, source_symbol)] sorted
+    changes: dict[tuple[str, str], list[tuple[date, str]]]
+    mappings: Mappings | None  # built only when there are change rows
+
+    def review(self, p: date, d: date) -> date | None:
+        """Latest review effective date in (p, d]."""
+        i = bisect.bisect_right(self.reviews, d)
+        return self.reviews[i - 1] if i and self.reviews[i - 1] > p else None
+
+    def changed(
+        self, kind: str, source: str, at: date, p: date, d: date, wanted: frozenset[str]
+    ) -> dict[str, date]:
+        """Instrument -> boundary from changes of ``kind`` dated in (p, d], symbols of ``source``
+        resolved at ``at``, for instruments in ``wanted``: earliest add, latest remove."""
+        rows = self.changes.get((source, kind))
+        if not rows or not wanted or self.mappings is None:
+            return {}
+        lo = bisect.bisect_right(rows, p, key=operator.itemgetter(0))
+        hi = bisect.bisect_right(rows, d, key=operator.itemgetter(0))
+        pick = min if kind == "add" else max
+        out: dict[str, date] = {}
+        for eff, sym in rows[lo:hi]:
+            instrument = resolve(self.mappings, symbol_token(source, sym), at)
+            if instrument in wanted:
+                out[instrument] = pick(out[instrument], eff) if instrument in out else eff
+        return out
+
+
+def _boundaries(
+    calendar: pa.Table | None,
+    changes: pa.Table | None,
+    identifiers: pa.Table,
+    index_code: str,
+) -> _Boundaries | None:
+    """Usable calendar and change rows of ``index_code`` (latest vintage); None if none."""
+    reviews: list[date] = []
+    if calendar is not None and calendar.num_rows:
+        cal = latest(calendar, INDEX_CALENDAR.natural_key)
+        cols = cal.select(["index_code", "event_type", "is_active", "valid_date"]).to_pydict()
+        reviews = sorted(
+            {
+                d
+                for code, kind, active, d in zip(
+                    cols["index_code"],
+                    cols["event_type"],
+                    cols["is_active"],
+                    cols["valid_date"],
+                    strict=True,
+                )
+                if code == index_code and kind == "review" and active
+            }
+        )
+    by_key: dict[tuple[str, str], list[tuple[date, str]]] = defaultdict(list)
+    if changes is not None and changes.num_rows:
+        chg = latest(changes, INDEX_CHANGES.natural_key)
+        names = ["index_code", "snapshot_source_code", "source_symbol", "change", "is_active"]
+        cols = chg.select([*names, "valid_date"]).to_pydict()
+        for code, src, sym, kind, active, d in zip(
+            *(cols[n] for n in (*names, "valid_date")), strict=True
+        ):
+            if code == index_code and active:
+                by_key[(src, kind)].append((d, sym))
+    if not reviews and not by_key:
+        return None
+    for rows in by_key.values():
+        rows.sort()
+    mappings = symbol_mappings(identifiers) if by_key else None
+    return _Boundaries(reviews, dict(by_key), mappings)
+
+
+def _entries_exits(
+    chosen: list[_Snapshot], bounds: _Boundaries | None
+) -> tuple[list[dict[str, date]], list[dict[str, date]], list[date | None]]:
+    """Per snapshot i: entry boundary of each instrument entering at i (from i - 1), exit
+    boundary of each instrument leaving after i (to i + 1), and the review boundary of the
+    transition i -> i + 1 (for unresolved symbols). Instruments absent take the strict rule."""
+    n = len(chosen)
+    entries: list[dict[str, date]] = [{} for _ in range(n)]
+    exits: list[dict[str, date]] = [{} for _ in range(n)]
+    reviews: list[date | None] = [None] * n
+    if bounds is None:
+        return entries, exits, reviews
+    for i in range(n - 1):
+        prev, nxt = chosen[i], chosen[i + 1]
+        p, d = prev.valid_date, nxt.valid_date
+        review = bounds.review(p, d)
+        reviews[i] = review
+        entering = nxt.instruments - prev.instruments
+        leaving = prev.instruments - nxt.instruments
+        added = bounds.changed("add", nxt.source_code, d, p, d, entering)
+        removed = bounds.changed("remove", prev.source_code, p, p, d, leaving)
+        for instrument in entering:
+            b = added.get(instrument, review)
+            if b is not None:
+                entries[i + 1][instrument] = b
+        for instrument in leaving:
+            b = removed.get(instrument, review)
+            if b is not None:
+                exits[i][instrument] = b
+    return entries, exits, reviews
+
+
 def membership_intervals(
     snapshots: pa.Table,
     identifiers: pa.Table,
@@ -175,6 +310,8 @@ def membership_intervals(
     as_of: datetime,
     staleness_days: int = DEFAULT_STALENESS_DAYS,
     precedence: Sequence[str] = (),
+    calendar: pa.Table | None = None,
+    changes: pa.Table | None = None,
 ) -> pa.Table:
     """Half-open membership intervals of ``index_code`` as known at ``as_of`` (tz-aware).
 
@@ -185,11 +322,17 @@ def membership_intervals(
     ``staleness_days`` accepts any integral value (``operator.index``) > 0. With several sources
     in ``precedence``, rows are not one per membership spell: a source switch splits a spell into
     contiguous rows. Coalesce contiguous rows of an instrument before deriving entries, exits or
-    turnover."""
+    turnover.
+
+    ``calendar`` (``INDEX_CALENDAR``) and ``changes`` (``INDEX_CHANGES``) date each entry and
+    exit between two snapshots (module docstring, "Boundary dates"); None keeps the strict
+    rules."""
     days = _validate(as_of, staleness_days, precedence)
     chosen = _chosen_snapshots(snapshots, identifiers, index_code, as_of, precedence)
     cap = timedelta(days=days)
     as_of_date = as_of.astimezone(UTC).date()
+    bounds = _boundaries(calendar, changes, identifiers, index_code) if chosen else None
+    entries, exits, _ = _entries_exits(chosen, bounds)
 
     # instrument -> [(valid_from, valid_to, source_code)] in date order, merged on the fly.
     spans: dict[str, list[tuple[date, date | None, str]]] = defaultdict(list)
@@ -197,11 +340,15 @@ def membership_intervals(
         d = snap.valid_date
         end = _snapshot_end(chosen, i, cap, as_of_date)
         for instrument in snap.instruments:
+            start = entries[i].get(instrument, d)
+            stop = end
+            if instrument in exits[i]:
+                stop = min(exits[i][instrument], d + cap)
             runs = spans[instrument]
-            if runs and runs[-1][1] == d and runs[-1][2] == snap.source_code:
-                runs[-1] = (runs[-1][0], end, snap.source_code)
+            if runs and runs[-1][1] == start and runs[-1][2] == snap.source_code:
+                runs[-1] = (runs[-1][0], stop, snap.source_code)
             else:
-                runs.append((d, end, snap.source_code))
+                runs.append((start, stop, snap.source_code))
 
     rows = [
         (instrument, start, end, src)
@@ -228,6 +375,8 @@ def unresolved_members(
     as_of: datetime,
     staleness_days: int = DEFAULT_STALENESS_DAYS,
     precedence: Sequence[str] = (),
+    calendar: pa.Table | None = None,
+    changes: pa.Table | None = None,
 ) -> pa.Table:
     """Members of the chosen snapshots whose symbol maps to no instrument on the snapshot date.
 
@@ -236,18 +385,29 @@ def unresolved_members(
     dates where the symbol was an unresolved member, and ``valid_to``, the end (exclusive) of the
     last one's validity under the interval rules (next snapshot date, capped at
     ``staleness_days``; null while open). ``coverage(..., unresolved=...)`` counts the symbol as
-    an unmapped member on every session of ``[first_seen, valid_to)``."""
+    an unmapped member on every session of ``[first_seen, valid_to)``.
+
+    With ``calendar``, ``first_seen`` stays the snapshot date and ``valid_to`` follows the exit
+    rule (module docstring, "Boundary dates"). ``changes`` is accepted so that both readers take
+    the same arguments; an unresolved symbol maps to no instrument, so no change applies to it."""
     days = _validate(as_of, staleness_days, precedence)
     cap = timedelta(days=days)
     as_of_date = as_of.astimezone(UTC).date()
     chosen = _chosen_snapshots(snapshots, identifiers, index_code, as_of, precedence)
+    bounds = _boundaries(calendar, None, identifiers, index_code) if chosen else None
+    _, _, reviews = _entries_exits(chosen, bounds)
     seen: dict[tuple[str, str], tuple[date, date, date | None]] = {}
     for i, snap in enumerate(chosen):
         end = _snapshot_end(chosen, i, cap, as_of_date)
+        nxt = chosen[i + 1] if i + 1 < len(chosen) else None
         for sym in snap.unresolved:
             key = (snap.source_code, sym)
+            stop = end
+            leaves = nxt is not None and (nxt.source_code != key[0] or sym not in nxt.unresolved)
+            if leaves and reviews[i] is not None:
+                stop = min(reviews[i], snap.valid_date + cap)
             first = seen[key][0] if key in seen else snap.valid_date
-            seen[key] = (first, snap.valid_date, end)
+            seen[key] = (first, snap.valid_date, stop)
     keys = sorted(seen)
     return pa.table(
         {
