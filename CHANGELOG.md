@@ -9,7 +9,9 @@
 - `membership_intervals` and `unresolved_members` take `calendar=None` and `changes=None`. The
   boundary of an entry or exit is, in order: a confirmed change, the latest active review in
   (P, D], then D. Exit at min(b, P + `staleness_days`); entry at b, except at D in a stale
-  transition. Strict default without the tables.
+  transition. Strict default without the tables. `unresolved_members` does not shift entrants
+  (`first_seen` stays the snapshot date); its exits follow the exit rule, with the review or D as
+  boundary.
 - Fingerprints: the two new contracts add two new fingerprints (pinned in
   `tests/test_market_contracts.py`); the six existing ones are unchanged. No migration for
   existing callers.

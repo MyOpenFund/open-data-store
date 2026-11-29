@@ -163,7 +163,9 @@ change (`add` for an entry, `remove` for an exit) effective in (P, D]; else the 
 `review` of the calendar effective in (P, D]; else D. The exit is at min(b, P + `staleness_days`)
 and the entry at b, except in a stale transition (D - P > `staleness_days`), where the entry is
 at D and nothing is valid in the hole. With neither table (the default `None`) the strict rule
-applies: every change happens at the snapshot date D. The full rules are in the docstring of
+applies: every change happens at the snapshot date D. `unresolved_members` does not shift
+entrants: `first_seen` stays the snapshot date; only exits follow the exit rule, and since an
+unresolved symbol has no change row, its boundary is the review, or else D. The full rules are in the docstring of
 `market.membership`.
 
 Recipe outputs name instruments by `instrument_id` only: `resolve_prices` and `resolve_actions`

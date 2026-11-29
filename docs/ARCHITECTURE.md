@@ -143,9 +143,10 @@ instead of the latest per key, for a recipe that compares a value with the one i
   `OPEN_DATA_STORE_SINGLE_VALUED_SCHEMES` (comma-separated). Extending the identifier vocabulary
   itself changes the standard contracts' fingerprint; appending a scheme is a vocabulary MINOR
   (see `rules.py`), so it ships as a new minor of them.
-* **Market data** (prices, corporate actions, index snapshots, identifiers, fetch log, index calendar, index changes) is eight
-  standard contracts plus pure recipes over Arrow tables in `open_data_store.market`; the market
-  identifier schemes are a vocabulary of their own, so the shared one is untouched. See the "Market data" section of the README.
+* **Market data** (prices, corporate actions, index snapshots, identifiers, fetch log, index
+  calendar, index changes) is eight standard contracts plus pure recipes over Arrow tables in
+  `open_data_store.market`; the market identifier schemes are a vocabulary of their own, so the
+  shared one is untouched. See the "Market data" section of the README.
 * **Source declarations** (`sources` dataset, `sources.published_sources`). A source's licence
   terms are descriptive and stored in the `sources` standard contract (one row per code and
   vintage); no reader enforces them: `Store.read_asof` and `market.store.load_market_inputs`
