@@ -1443,14 +1443,90 @@ def _approve_market(cfg):
     approve_contract(cfg, SOURCES, "test")
 
 
-def test_market_batch_with_undeclared_code_quarantined(approved):
+def test_market_batch_with_undeclared_code_stays_pending(approved):
     from open_data_store.contracts.standard.market import PRICES
 
     _approve_market(approved)
-    land(approved, PRICES, [_price()])
+    ref = land(approved, PRICES, [_price()])
     rep = publish_pending(approved, now=NOW)
-    assert not rep.published
-    assert rep.quarantined[0]["reasons"] == ["undeclared_source:['my_broker']"]
+    assert not rep.published and not rep.quarantined
+    assert rep.errors == [{"batch_id": ref.batch_id, "error": "undeclared_source:['my_broker']"}]
+    assert rep.exit_code == 1  # errors in the run report, not a fatal stop (like DEFERRED)
+    assert ref.path.is_dir()  # left in landing: a later run publishes it
+
+
+def test_pending_undeclared_batch_publishes_once_declared(approved):
+    from open_data_store.contracts.standard.market import PRICES
+
+    _approve_market(approved)
+    ref = land(approved, PRICES, [_price()])
+    assert publish_pending(approved, now=NOW).errors
+    declare(approved, "my_broker", run_id="r2")
+    rep = publish_pending(approved, now=NOW)
+    assert rep.exit_code == 0
+    assert [p["contract"] for p in rep.published] == ["sources_v1", "prices_v1"]
+    assert not ref.path.exists()
+
+
+def test_market_batch_pending_when_sources_not_approved_at_all(approved):
+    """A 0.2.0 store upgraded to 0.3.0: market approved, sources never approved."""
+    from open_data_store.contracts.standard.market import PRICES
+
+    approve_contract(approved, PRICES, "test")
+    ref = land(approved, PRICES, [_price()])
+    rep = publish_pending(approved, now=NOW)
+    assert rep.fatal is None and not rep.quarantined and not rep.published
+    assert rep.errors == [{"batch_id": ref.batch_id, "error": "undeclared_source:['my_broker']"}]
+    assert ref.path.is_dir()
+    declare(approved, "my_broker", run_id="r2")  # approves sources, lands the declaration
+    rep = publish_pending(approved, now=NOW)
+    assert rep.exit_code == 0 and not rep.errors
+    assert [p["contract"] for p in rep.published] == ["sources_v1", "prices_v1"]
+
+
+def test_failed_sources_batch_defers_its_dependents(approved, monkeypatch):
+    import duckdb
+
+    from open_data_store.contracts.standard.market import PRICES
+    from open_data_store.publisher import publish as pub
+
+    _approve_market(approved)
+    declare(approved, "my_broker")
+    ref = land(approved, PRICES, [_price()])
+    real = pub._Run.commit
+
+    def flaky(self, c, *a, **k):
+        if c.name == "sources":
+            raise duckdb.IOException("disk gone")
+        return real(self, c, *a, **k)
+
+    monkeypatch.setattr(pub._Run, "commit", flaky)
+    rep = publish_pending(approved, now=NOW)
+    assert not rep.published and not rep.quarantined
+    assert rep.errors[0]["error"].startswith("IOException")
+    assert rep.errors[1]["batch_id"] == ref.batch_id
+    assert rep.errors[1]["error"].startswith("deferred: sources batch failed")
+    assert "my_broker" in rep.errors[1]["error"]
+    monkeypatch.setattr(pub._Run, "commit", real)
+    rep = publish_pending(approved, now=NOW)
+    assert rep.exit_code == 0
+    assert [p["contract"] for p in rep.published] == ["sources_v1", "prices_v1"]
+
+
+def test_relanded_published_market_batch_is_a_duplicate_even_if_undeclared(approved, monkeypatch):
+    """Rows published before 0.3.0 (no declaration), re-landed by a restore: _duplicates."""
+    from open_data_store.contracts.standard.market import PRICES
+    from open_data_store.publisher import publish as pub
+
+    _approve_market(approved)
+    monkeypatch.setattr(pub._Run, "_declared_sources", lambda self: {"my_broker"})
+    land(approved, PRICES, [_price()])
+    assert len(publish_pending(approved, now=NOW).published) == 1
+    monkeypatch.undo()
+    _approve_market(approved)
+    ref = land(approved, PRICES, [_price()], run_id="r2")
+    rep = publish_pending(approved, now=NOW)
+    assert rep.skipped_duplicates == [ref.batch_id] and not rep.errors
 
 
 def test_sources_batch_published_first_in_the_same_run(approved):
@@ -1499,7 +1575,7 @@ def test_only_undeclared_codes_are_named_in_the_reason(approved):
         ],
     )
     rep = publish_pending(approved, now=NOW)
-    assert rep.quarantined[0]["reasons"] == ["undeclared_source:['alpha', 'zeta']"]
+    assert rep.errors[0]["error"] == "undeclared_source:['alpha', 'zeta']"
 
 
 def test_company_contract_never_checked(approved):

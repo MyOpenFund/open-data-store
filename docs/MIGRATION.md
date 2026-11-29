@@ -90,13 +90,52 @@ store before producers publish them. `load_market_inputs` now also returns them
 
 ## 0.3.0: user sources
 
-Breaking, in two signatures. `SourceInfo` loses `access`, `no_public_display` and
-`no_ml_training`; it takes `licence`, `terms_url`, `attribution`, the nullable flags
-`redistribution`, `public_display`, `ml_training`, and `origin`. `load_market_inputs` loses
-`allowed_restricted`, and `sources.filter_sources` is gone: no reader filters by source. New
-standard contract `sources` (approve it with the market contracts); the publisher quarantines
-market rows whose `source_code` has no declaration, so declare sources before (or in the same
-run as) the rows. Rows landed before 0.3.0 stay readable; republish nothing.
+**Breaking API** (`open_data_store.sources` and `open_data_store.market.store`):
+
+- `filter_sources`, `restricted_codes`, `ml_forbidden_codes` and `SYMBOL_SCHEME` are removed from
+  `open_data_store.sources`: no reader filters rows by source any more.
+- `SourceInfo` loses `access`, `no_public_display` and `no_ml_training`, and its positional order
+  changes to `(code, licence, terms_url, attribution, redistribution, public_display,
+  ml_training, origin)`; `terms_url` and `attribution` default to `""`, the three flags are
+  `True`, `False` or `None` ("not stated"), `origin` is `adapter`, `file` or `operator`. A 0.2.0
+  positional call such as `SourceInfo("x", "lic", "url", "attr", "restricted")` is refused with
+  a `ContractError` naming `redistribution`: pass keywords.
+- `load_market_inputs` loses `allowed_restricted`.
+
+**New contract `sources`** (`sources:1`), and a publisher rule: a batch of a market contract
+(`prices`, `corporate_actions`, `index_snapshots`, `vendor_total_return`,
+`instrument_identifiers`, `fetch_log`) whose `source_code` has no row in the published `sources`
+dataset is **not published**. It is not quarantined either: it stays pending in `landing/`, the
+run report carries an error `{"batch_id": ..., "error": "undeclared_source:[...]"}` (exit status
+1, errors in the run report, not a fatal stop), and a later run publishes it once the declaration
+is published. Within one run the `sources` batches publish first, so a declaration landed with its rows is enough. company-corpus's
+contracts are not checked. The six market contracts keep their fingerprints and approvals.
+
+**Upgrading an existing 0.2.0 store** (for example the NAS stack):
+
+1. Rows *published* before 0.3.0 stay readable as they are: nothing is republished, no fingerprint
+   changes. Market batches landed under 0.2.0 but still pending (in `landing/<table>/`) stay
+   pending until their codes are declared.
+2. In `.env`, set `OPEN_DATA_STORE_REF` to the 0.3.0 release and add `sources:1` to
+   `OPEN_DATA_STORE_APPROVE` (with `OPEN_DATA_STORE_APPROVED_BY`).
+3. Start the stack once with **only** the `sources` declarations in `landing/`: one declaration per
+   market `source_code` already in the store (`SELECT DISTINCT source_code` on each market table
+   lists them), written with `sources_table` and `write_batch` or with the producer's own tooling
+   (market-data). The run approves `sources` and publishes the declarations.
+4. Only then land new market batches (and start again for any batches left pending).
+
+Otherwise (market batches landed before their declarations, or `sources` not approved yet): the
+run exits with status 1 (errors in the run report), not a fatal stop, and quarantines nothing;
+each such batch stays in `landing/` with an `undeclared_source:[...]` error in the run report. To recover, approve `sources`, land and publish
+the missing declarations, and start again: the pending batches publish. If a `sources` batch
+fails on infrastructure in a run, its dependents are deferred the same way, with an error starting
+`deferred: sources batch failed in this run`; the next run publishes both.
+
+**Restoring or rebuilding a store** (`deploy/nas/README.md`, restore): republishing
+`landing/_published/` needs the `sources` batches too. They are in `landing/_published/sources_v1/`
+like any other batch: move them back with the market batches (a run publishes them first). A
+market batch already published (its `batch_id` in the ledger) is skipped as a duplicate, declared
+or not.
 
 ## 0.2.0: market data
 

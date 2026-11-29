@@ -46,4 +46,5 @@ SOURCES = Contract(
     natural_key=("source_code", "valid_date"),
     entity_column_pair=None,
     partition_by=(),
+    checks=("source_declaration",),
 )

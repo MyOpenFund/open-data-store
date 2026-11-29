@@ -23,6 +23,12 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    A batch published without an approved contract is quarantined and moved to
    `landing/_quarantine/`; `push_landing.py` will not copy it again, so move it back into
    `landing/<table>/` by hand once the contract is approved.
+   Market data needs the `sources` contract approved too (`sources:1`), and a published
+   declaration for each `source_code` before its market batches publish: a market batch of an
+   undeclared code is not quarantined, it stays in `landing/` with an `undeclared_source` error in
+   the report until a later run finds its declaration. Upgrading a store from 0.2.0: follow
+   `docs/MIGRATION.md` (0.3.0) — approve `sources:1`, start once with only the declarations of
+   the codes already in the store, then land new market batches.
 4. To publish again, put new batches in `landing/` and start the stack again.
 
 Producers on the same machine write into `<OPEN_DATA_STORE_HOST_DIR>/landing`. Producers elsewhere
@@ -56,6 +62,8 @@ docker compose run --rm backup sh -c 'pg_restore --exit-on-error -d "$PGDATABASE
 
 then republish the batches of `landing/_published/` newer than the dump (move them back into
 `landing/<table>/`), and start the stack. Without any dump, the store can be rebuilt by
-publishing all of `landing/_published/` again.
+publishing all of `landing/_published/` again. Include the `sources` batches
+(`landing/_published/sources_v1/`): market batches publish only once their codes are declared,
+and a run publishes the `sources` batches first.
 
 `roles.sql` is the same SQL as `init`, for a store on a Postgres you already run.

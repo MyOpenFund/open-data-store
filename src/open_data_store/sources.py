@@ -12,6 +12,7 @@ callable returning a list of SourceInfo.
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -48,6 +49,18 @@ class SourceInfo:
             )
         if not isinstance(self.licence, str) or not self.licence.strip():
             raise ContractError(f"source {self.code!r}: licence must not be empty")
+        for name in ("terms_url", "attribution"):
+            if not isinstance(getattr(self, name), str):
+                raise ContractError(
+                    f"source {self.code!r}: {name} must be a str, got {getattr(self, name)!r}"
+                )
+        for name in ("redistribution", "public_display", "ml_training"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise ContractError(
+                    f"source {self.code!r}: {name} must be True, False or None (not stated), "
+                    f"got {value!r}"
+                )
         if self.origin not in ORIGINS:
             raise ContractError(
                 f"source {self.code!r}: origin must be one of {ORIGINS}, got {self.origin!r}"
@@ -94,6 +107,7 @@ def sources_table(infos: Iterable[SourceInfo], *, known_at: datetime) -> pa.Tabl
     """Declarations as a batch of the ``sources`` contract, all stamped with ``known_at``.
 
     valid_date is known_at's UTC date; known_at_kind is "collected"; source_doc_id is null.
+    Identical entries are kept once; two different declarations of one code raise ValueError.
     """
     from datetime import UTC
 
@@ -102,6 +116,11 @@ def sources_table(infos: Iterable[SourceInfo], *, known_at: datetime) -> pa.Tabl
     if known_at.tzinfo is None or known_at.utcoffset() is None:
         raise ValueError("known_at must be timezone-aware")
     valid = known_at.astimezone(UTC).date()
+    unique: dict[str, SourceInfo] = {}
+    for i in infos:
+        if i.code in unique and unique[i.code] != i:
+            raise ValueError(f"source {i.code!r} declared twice with different definitions")
+        unique[i.code] = i
     rows = [
         {
             "licence": i.licence,
@@ -117,31 +136,41 @@ def sources_table(infos: Iterable[SourceInfo], *, known_at: datetime) -> pa.Tabl
             "source_code": i.code,
             "source_doc_id": None,
         }
-        for i in infos
+        for i in unique.values()
     ]
     return pa.Table.from_pylist(rows, schema=SOURCES.schema)
 
 
 def infos_from_table(table: pa.Table) -> dict[str, SourceInfo]:
-    """{code: SourceInfo} from ``sources`` rows; the latest known_at per code wins."""
-    latest: dict[str, tuple[datetime, dict]] = {}
-    for row in table.to_pylist():
-        code = row["source_code"]
-        if code not in latest or row["known_at"] > latest[code][0]:
-            latest[code] = (row["known_at"], row)
-    return {
-        code: SourceInfo(
-            code,
-            r["licence"],
-            terms_url=r["terms_url"] or "",
-            attribution=r["attribution"] or "",
-            redistribution=r["redistribution"],
-            public_display=r["public_display"],
-            ml_training=r["ml_training"],
-            origin=r["origin"],
-        )
-        for code, (_, r) in latest.items()
-    }
+    """{code: SourceInfo} from ``sources`` rows; the latest known_at per code wins.
+
+    A row that is not a valid SourceInfo (written before the contract's row check, or by hand) is
+    skipped with a UserWarning naming its code, so one bad stored row never breaks a reader; the
+    code's latest valid row, if any, is used instead.
+    """
+    latest: dict[str, tuple[datetime, SourceInfo]] = {}
+    for r in table.to_pylist():
+        code = r["source_code"]
+        try:
+            info = SourceInfo(
+                code,
+                r["licence"],
+                terms_url=r["terms_url"] or "",
+                attribution=r["attribution"] or "",
+                redistribution=r["redistribution"],
+                public_display=r["public_display"],
+                ml_training=r["ml_training"],
+                origin=r["origin"],
+            )
+        except ContractError as exc:
+            warnings.warn(
+                f"skipping an invalid sources row for {code!r} (known_at {r['known_at']}): {exc}",
+                stacklevel=2,
+            )
+            continue
+        if code not in latest or r["known_at"] > latest[code][0]:
+            latest[code] = (r["known_at"], info)
+    return {code: info for code, (_, info) in latest.items()}
 
 
 def published_sources(store, *, as_of: datetime | None = None) -> dict[str, SourceInfo]:
