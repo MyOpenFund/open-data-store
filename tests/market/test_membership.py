@@ -709,12 +709,13 @@ def test_shift_never_extends_a_stale_snapshot():
     p, d = date(2020, 1, 31), date(2020, 4, 30)
     snaps, ids = _swap(p, d)
     out = _run(snaps, ids, date(2020, 5, 5), staleness_days=45, calendar=_cal((date(2020, 3, 23),)))
-    # 2020-01-31 + 45 days = 2020-03-16.
+    # 2020-01-31 + 45 days = 2020-03-16. Stale transition: identical to strict.
+    assert _rows(out) == _rows(_run(snaps, ids, date(2020, 5, 5), staleness_days=45))
     assert _rows(out) == [
         (M1, p, date(2020, 3, 16), "srcx"),
         (M1, d, None, "srcx"),
         (M2, p, date(2020, 3, 16), "srcx"),
-        (M3, d, None, "srcx"),  # stale transition: the entrant is not shifted
+        (M3, d, None, "srcx"),
     ]
     gap = [date(2020, 3, 16) + timedelta(days=k) for k in range((d - date(2020, 3, 16)).days)]
     for r in out.to_pylist():
@@ -860,17 +861,39 @@ def test_boundary_equal_to_staleness_cap():
         (M2, p, d, "srcx"),
         (M3, d, None, "srcx"),
     ]
-    # Stale, review exactly on P + cap: the exit ends there, the entrant starts at D.
+    # Stale, review exactly on P + cap: nothing shifts, identical to strict.
     p, d = date(2020, 1, 31), date(2020, 4, 30)
     snaps, ids = _swap(p, d)
     cal = _cal((date(2020, 3, 16),))
     out = _run(snaps, ids, date(2020, 5, 5), staleness_days=45, calendar=cal)
+    assert _rows(out) == _rows(_run(snaps, ids, date(2020, 5, 5), staleness_days=45))
     assert _rows(out) == [
         (M1, p, date(2020, 3, 16), "srcx"),
         (M1, d, None, "srcx"),
         (M2, p, date(2020, 3, 16), "srcx"),
         (M3, d, None, "srcx"),
     ]
+
+
+def test_stale_transition_is_exactly_strict():
+    # P 2020-01-31, D 2020-04-30, cap 45 (P + cap = 2020-03-16): a review and dated changes
+    # before P + cap would shift both sides if the transition were fresh. Stale: nothing moves.
+    p, d = date(2020, 1, 31), date(2020, 4, 30)
+    snaps = _snaps((p, "AAA"), (p, "BBB"), (p, "UNP"), (d, "AAA"), (d, "CCC"))
+    ids = _ids(("srcx:AAA", M1), ("srcx:BBB", M2), ("srcx:CCC", M3))
+    kw = dict(staleness_days=45)
+    cal = _cal((date(2020, 2, 20),))
+    chg = _chg(("CCC", "add", date(2020, 2, 25)), ("BBB", "remove", date(2020, 2, 15)))
+    as_of = _at(date(2020, 5, 5), 12)
+    strict = _run(snaps, ids, date(2020, 5, 5), **kw)
+    for extra in (dict(calendar=cal), dict(changes=chg), dict(calendar=cal, changes=chg)):
+        out = _run(snaps, ids, date(2020, 5, 5), **kw, **extra)
+        assert _rows(out) == _rows(strict)
+        un = unresolved_members(snaps, ids, index_code="idx1", as_of=as_of, **kw, **extra)
+        assert un == unresolved_members(snaps, ids, index_code="idx1", as_of=as_of, **kw)
+        assert un.column("valid_to").to_pylist() == [date(2020, 3, 16)]
+    assert (M2, p, date(2020, 3, 16), "srcx") in _rows(strict)
+    assert (M3, d, None, "srcx") in _rows(strict)
 
 
 def _switch():

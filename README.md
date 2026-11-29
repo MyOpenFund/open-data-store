@@ -154,23 +154,24 @@ load_market_inputs(store, *, as_of, identifiers_as_of=None)                 # ->
 
 `load_market_inputs` (`open_data_store.market.store`) reads each contract at its own major
 (`prices_v1`, ...), prices, actions, snapshots and the fetch log as-of and the identifiers latest,
-filters no row by source and drops `entity_id`/`batch_id`. `identifiers_as_of` (default now, UTC) pins the identifier read to
-reproduce a load. A dataset approved but not published yet, or not approved, gives an empty table
-with its contract schema. Only the latest vintage knowable at `as_of` is kept per key: call the
-recipes with the same `as_of` as the load. The index calendar and the index changes are read
-latest like the identifiers (`MarketInputs.calendar`, `MarketInputs.changes`), whatever their
-`known_at`.
+filters no row by source and drops `entity_id`/`batch_id`. `identifiers_as_of` (default now, UTC)
+pins the identifier read to reproduce a load. A dataset approved but not published yet, or not
+approved, gives an empty table with its contract schema. Only the latest vintage knowable at `as_of`
+is kept per key: call the recipes with the same `as_of` as the load. The index calendar and the
+index changes are read latest like the identifiers (`MarketInputs.calendar`,
+`MarketInputs.changes`), whatever their `known_at`.
 
 **Dated boundaries.** Pass `calendar=` and `changes=` to `membership_intervals` and
 `unresolved_members` to move an entry or exit off the snapshot date. For consecutive snapshots
 P < D, an instrument entering or leaving gets a boundary b, taken in this order: its confirmed
 change (`add` for an entry, `remove` for an exit) effective in (P, D]; else the latest active
 `review` of the calendar effective in (P, D]; else D. The exit is at min(b, P + `staleness_days`)
-and the entry at b, except in a stale transition (D - P > `staleness_days`), where the entry is
-at D and nothing is valid in the hole. With neither table (the default `None`) the strict rule
-applies: every change happens at the snapshot date D. `unresolved_members` does not shift
-entrants: `first_seen` stays the snapshot date; only exits follow the exit rule, and since an
-unresolved symbol has no change row, its boundary is the review, or else D. The full rules are in the docstring of
+and the entry at b. A stale transition (D - P > `staleness_days`) shifts nothing: it is exactly
+the strict rule (entry at D, exit at min(D, P + `staleness_days`)), so nothing is valid in the
+hole. With neither table (the default `None`) the strict rule applies: every change happens at
+the snapshot date D. `unresolved_members` does not shift entrants: `first_seen` stays the
+snapshot date; only exits follow the exit rule, and since an unresolved symbol has no change
+row, its boundary is the review, or else D. The full rules are in the docstring of
 `market.membership`.
 
 Recipe outputs name instruments by `instrument_id` only: `resolve_prices` and `resolve_actions`

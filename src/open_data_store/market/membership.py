@@ -41,9 +41,10 @@ both are read latest, not as of: the latest vintage per natural key, whatever it
   instrument like a snapshot symbol, at D for an add (source of D) and at P for a remove (source
   of P). Several such changes (several symbols of one instrument): the earliest add, the latest
   remove. Otherwise the latest review effective date in (P, D]. Otherwise D, the strict rule.
-- Exit: P's run ends at min(b, P + ``staleness_days``). Entry: D's run starts at b, except in a
-  stale transition (D - P > ``staleness_days``), where it starts at D. A stale P is never
-  extended, and nothing is valid in the hole [P + ``staleness_days``, D) of a stale transition.
+- Exit: P's run ends at min(b, P + ``staleness_days``). Entry: D's run starts at b.
+- A stale transition (D - P > ``staleness_days``) shifts nothing: entries start at D and exits
+  end at min(D, P + ``staleness_days``), exactly the strict rule. A stale P is never extended,
+  and nothing is valid in the hole [P + ``staleness_days``, D) of a stale transition.
 - Members in both P and D are untouched, and a change of an instrument that does not make the
   matching transition in (P, D] is ignored. The first chosen snapshot has no P: no shift.
 - Only valid time moves: D is still read as of ``as_of``, so before D is known nothing shifts.
@@ -51,7 +52,10 @@ both are read latest, not as of: the latest vintage per natural key, whatever it
   exits are: ``valid_to`` follows the exit rule for a symbol unresolved in P and not in D (same
   source and symbol). An unresolved symbol maps to no instrument, so no change row applies to
   it: b is the review, else D. Consequence: a symbol unresolved in P that resolves in D with a
-  confirmed add dated E is counted both as mapped and as unmapped on [E, b).
+  confirmed add dated E is counted both as mapped and as unmapped on [E, b). Conversely, a member
+  that stays in the index but becomes unresolved between P and D (mapped in P, unmapped in D) is
+  treated as an exit at b, while its unresolved row starts at D: on [b, D) it is in neither
+  output, so coverage under-counts there (no such member in today's store).
 - No calendar and no changes (or empty tables): the strict rules above, unchanged.
 
 Precondition: ``asof`` selects per natural key (source, index, symbol, date), so a restated
@@ -279,7 +283,7 @@ def _entries_exits(
     """Per snapshot i: entry boundary of each instrument entering at i (from i - 1), exit
     boundary of each instrument leaving after i (to i + 1), and the review boundary of the
     transition i -> i + 1 (for unresolved symbols). Instruments absent take the strict rule.
-    Entries of a stale transition (D - P > cap) are not shifted: they start at D."""
+    A stale transition (D - P > cap) shifts nothing: entries and exits keep the strict rule."""
     n = len(chosen)
     entries: list[dict[str, date]] = [{} for _ in range(n)]
     exits: list[dict[str, date]] = [{} for _ in range(n)]
@@ -289,14 +293,14 @@ def _entries_exits(
     for i in range(n - 1):
         prev, nxt = chosen[i], chosen[i + 1]
         p, d = prev.valid_date, nxt.valid_date
+        if d - p > cap:
+            continue  # stale transition: nothing shifts, exactly the strict rule
         review = bounds.review(p, d)
         reviews[i] = review
         entering = nxt.instruments - prev.instruments
         leaving = prev.instruments - nxt.instruments
         added = bounds.changed("add", nxt.source_code, d, p, d, entering)
         removed = bounds.changed("remove", prev.source_code, p, p, d, leaving)
-        if d - p > cap:
-            entering = frozenset()  # stale: entrants start at D
         for instrument in entering:
             b = added.get(instrument, review)
             if b is not None:
