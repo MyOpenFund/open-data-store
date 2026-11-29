@@ -70,8 +70,8 @@ def load_market_inputs(
 
     Prices, actions, snapshots and the fetch log are read as-of; identifiers, the index calendar
     and index changes are read latest: at ``identifiers_as_of`` (tz-aware), default now (UTC);
-    pass it to reproduce a read. Each contract is read at its own major. No row is filtered by source:
-    choosing a source is the recipes' ``source=`` / ``precedence=``.
+    pass it to reproduce a read. Each contract is read at its own major. No row is filtered by
+    source: choosing a source is the recipes' ``source=`` / ``precedence=``.
     ``entity_id`` and ``batch_id`` are dropped, so every table follows its contract schema
     (empty and non-empty tables have the same schema; a dataset approved but not
     yet published, or not approved, gives an empty table).
