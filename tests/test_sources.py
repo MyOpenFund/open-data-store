@@ -98,3 +98,53 @@ def test_entry_point_conflicting_with_extra_raises(monkeypatch):
     monkeypatch.setattr(sources, "entry_points", lambda *, group: [_FakeEntryPoint([_src("plug")])])
     with pytest.raises(ContractError, match="plug"):
         discover_sources([_src("plug", licence="other")])
+
+
+def test_sources_table_roundtrip():
+    from datetime import UTC, datetime
+
+    from open_data_store.sources import infos_from_table, sources_table
+
+    t0 = datetime(2026, 3, 1, 12, tzinfo=UTC)
+    a = _src("a", redistribution=False, origin="file")
+    b = _src("b", ml_training=None, public_display=True)
+    table = sources_table([a, b], known_at=t0)
+    assert table.column("valid_date").to_pylist() == [t0.date()] * 2
+    assert set(table.column("known_at_kind").to_pylist()) == {"collected"}
+    assert table.column("source_doc_id").null_count == 2
+    assert infos_from_table(table) == {"a": a, "b": b}
+
+
+def test_sources_table_requires_aware_known_at():
+    from datetime import datetime
+
+    from open_data_store.sources import sources_table
+
+    with pytest.raises(ValueError, match="timezone"):
+        sources_table([_src("a")], known_at=datetime(2026, 3, 1))
+
+
+def test_infos_from_table_latest_declaration_wins():
+    from datetime import UTC, datetime
+
+    import pyarrow as pa
+
+    from open_data_store.sources import infos_from_table, sources_table
+
+    old = sources_table([_src("a", "old")], known_at=datetime(2026, 1, 1, tzinfo=UTC))
+    new = sources_table([_src("a", "new")], known_at=datetime(2026, 2, 1, tzinfo=UTC))
+    assert infos_from_table(pa.concat_tables([new, old]))["a"].licence == "new"
+
+
+def test_two_declarations_of_one_code_in_one_batch_refused(tmp_path):
+    from datetime import UTC, datetime
+
+    from open_data_store.contracts.rules import BatchInvalid
+    from open_data_store.contracts.standard.sources import SOURCES
+    from open_data_store.sources import sources_table
+    from open_data_store.writer import write_batch
+
+    t0 = datetime(2026, 3, 1, 12, tzinfo=UTC)
+    table = sources_table([_src("a", "one"), _src("a", "two")], known_at=t0)
+    with pytest.raises(BatchInvalid, match="duplicate_natural_key"):
+        write_batch(SOURCES, table, landing_root=tmp_path, run_id="r", producer="t", now=t0)

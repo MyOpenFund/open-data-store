@@ -12,9 +12,13 @@ callable returning a list of SourceInfo.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from importlib.metadata import entry_points
 from typing import Literal
+
+import pyarrow as pa
 
 from open_data_store.contracts.base import ContractError
 
@@ -84,3 +88,57 @@ def discover_sources(extra: list[SourceInfo] | None = None) -> dict[str, SourceI
             raise ContractError(f"source {s.code!r} declared twice with different definitions")
         out[s.code] = s
     return out
+
+
+def sources_table(infos: Iterable[SourceInfo], *, known_at: datetime) -> pa.Table:
+    """Declarations as a batch of the ``sources`` contract, all stamped with ``known_at``.
+
+    valid_date is known_at's UTC date; known_at_kind is "collected"; source_doc_id is null.
+    """
+    from datetime import UTC
+
+    from open_data_store.contracts.standard.sources import SOURCES
+
+    if known_at.tzinfo is None or known_at.utcoffset() is None:
+        raise ValueError("known_at must be timezone-aware")
+    valid = known_at.astimezone(UTC).date()
+    rows = [
+        {
+            "licence": i.licence,
+            "terms_url": i.terms_url,
+            "attribution": i.attribution,
+            "redistribution": i.redistribution,
+            "public_display": i.public_display,
+            "ml_training": i.ml_training,
+            "origin": i.origin,
+            "valid_date": valid,
+            "known_at": known_at,
+            "known_at_kind": "collected",
+            "source_code": i.code,
+            "source_doc_id": None,
+        }
+        for i in infos
+    ]
+    return pa.Table.from_pylist(rows, schema=SOURCES.schema)
+
+
+def infos_from_table(table: pa.Table) -> dict[str, SourceInfo]:
+    """{code: SourceInfo} from ``sources`` rows; the latest known_at per code wins."""
+    latest: dict[str, tuple[datetime, dict]] = {}
+    for row in table.to_pylist():
+        code = row["source_code"]
+        if code not in latest or row["known_at"] > latest[code][0]:
+            latest[code] = (row["known_at"], row)
+    return {
+        code: SourceInfo(
+            code,
+            r["licence"],
+            terms_url=r["terms_url"] or "",
+            attribution=r["attribution"] or "",
+            redistribution=r["redistribution"],
+            public_display=r["public_display"],
+            ml_training=r["ml_training"],
+            origin=r["origin"],
+        )
+        for code, (_, r) in latest.items()
+    }
