@@ -162,6 +162,12 @@ def _check_source_declaration(t: pa.Table) -> list[str]:
     return out
 
 
+def _check_calendar_session_order(t: pa.Table) -> list[str]:
+    """An index calendar event's last old session is strictly before its effective date."""
+    n = _count(pc.invert(pc.less(t["last_old_session"], t["valid_date"])))
+    return [f"last_old_session_not_before_valid_date:{n}"] if n else []
+
+
 # name -> (columns the check needs, check)
 ROW_CHECKS = {
     "ocr_confidence": (
@@ -170,6 +176,10 @@ ROW_CHECKS = {
     ),
     "instant_period": (("frequency", "period_start"), _check_instant_period),
     "source_declaration": (("source_code", "licence"), _check_source_declaration),
+    "calendar_session_order": (
+        ("last_old_session", "valid_date"),
+        _check_calendar_session_order,
+    ),
 }
 
 

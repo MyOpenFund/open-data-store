@@ -20,8 +20,8 @@ __all__ = [
     "FETCH_STATUSES",
     "INDEX_CALENDAR",
     "INDEX_CHANGES",
-    "INDEX_SNAPSHOTS",
     "INDEX_CHANGE_KINDS",
+    "INDEX_SNAPSHOTS",
     "INSTRUMENT_IDENTIFIERS",
     "KNOWN_AT_BASES",
     "LINK_REASONS",
@@ -91,7 +91,7 @@ _KNOWN_AT_BASIS = Column(
 )
 
 
-def _contract(name, doc, columns, natural_key):
+def _contract(name, doc, columns, natural_key, checks=()):
     return Contract(
         name=name,
         version="1.0.0",
@@ -104,6 +104,7 @@ def _contract(name, doc, columns, natural_key):
         entity_column_pair=None,
         partition_by=("source_code",),
         requires_declared_source=True,
+        checks=checks,
     )
 
 
@@ -296,10 +297,11 @@ INDEX_CALENDAR = _contract(
             "is_active",
             pa.bool_(),
             nullable=False,
-            doc="True by default; false retires a moved or cancelled event.",
+            doc="True for a current row; false retires a moved or cancelled event.",
         ),
     ),
     ("source_code", "index_code", "event_type", "valid_date"),
+    checks=("calendar_session_order",),
 )
 
 INDEX_CHANGES = _contract(
@@ -335,7 +337,7 @@ INDEX_CHANGES = _contract(
             "is_active",
             pa.bool_(),
             nullable=False,
-            doc="True by default; false retires a corrected or cancelled change.",
+            doc="True for a current row; false retires a corrected or cancelled change.",
         ),
     ),
     (

@@ -54,11 +54,45 @@ def test_market_fingerprints_pinned():
 
 def test_new_contracts_pinned():
     assert INDEX_CALENDAR.fingerprint() == (
-        "13a050e4bf6b9ffb36ee97b8ec9b788e88450f1087397d024744132484aa51c0"
+        "3e7bf9a219909385ada87e4ed1bb6b198d54dfe1f4e7328aa449bcc4faa71550"
     )
     assert INDEX_CHANGES.fingerprint() == (
         "cc932513608ac4b7a682a2cddbc48bf105df6205fc4d3571551f9f23a4498010"
     )
+
+
+def _calendar_row(**over):
+    row = dict(
+        index_code="idx1",
+        event_type="review",
+        last_old_session=date(2025, 6, 27),
+        announce_date=None,
+        status="verified",
+        reference=None,
+        is_active=True,
+        known_at_basis="announce_date",
+        valid_date=date(2025, 6, 30),
+        known_at=ts("2025-06-01T00:00:00"),
+        known_at_kind="published",
+        source_code="srcx",
+        source_doc_id=None,
+    )
+    row.update(over)
+    return row
+
+
+def test_calendar_checks_session_order():
+    assert INDEX_CALENDAR.checks == ("calendar_session_order",)
+    assert INDEX_CHANGES.checks == ()
+    ok = _calendar_row()
+    assert conform(INDEX_CALENDAR, table(INDEX_CALENDAR, [ok]), now=NOW).num_rows == 1
+
+
+@pytest.mark.parametrize("last_old", [date(2025, 6, 30), date(2025, 7, 1)])
+def test_calendar_refuses_last_old_session_not_before_valid_date(last_old):
+    rows = [_calendar_row(), _calendar_row(event_type="rebalance", last_old_session=last_old)]
+    with pytest.raises(BatchInvalid, match="last_old_session_not_before_valid_date:1"):
+        conform(INDEX_CALENDAR, table(INDEX_CALENDAR, rows), now=NOW)
 
 
 def test_calendar_natural_key_and_vocabularies():
