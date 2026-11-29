@@ -5,7 +5,6 @@ import pytest
 from conftest import NOW, identifier_row, price_row, snapshot_row, ts
 from test_publisher import land
 
-from open_data_store import sources
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
     FETCH_LOG,
@@ -17,32 +16,12 @@ from open_data_store.contracts.standard.market import (
 from open_data_store.market.store import MarketInputs, load_market_inputs
 from open_data_store.publisher import approve_contract, publish_pending
 from open_data_store.reader import Store
-from open_data_store.sources import SourceInfo
 
 LATE = ts("2026-06-01T00:00:00")
 
 
-def _open(code):
-    return SourceInfo(code, "open terms", "https://example.test/o", code, "open")
-
-
-# Market data is read in strict mode: every source of the fixtures must be registered.
-OPEN_SOURCES = [_open(c) for c in ("massive", "srcx", "mapper")]
-
-
 @pytest.fixture
-def restricted_registry(monkeypatch):
-    info = SourceInfo("vendr", "vendor terms", "https://example.test/t", "Vendor", "restricted")
-    real = sources.discover_sources
-    monkeypatch.setattr(
-        sources,
-        "discover_sources",
-        lambda extra=None: real([*(extra or []), *OPEN_SOURCES, info]),
-    )
-
-
-@pytest.fixture
-def store(approved, restricted_registry):
+def store(approved):
     for c in (PRICES, INDEX_SNAPSHOTS, INSTRUMENT_IDENTIFIERS):
         approve_contract(approved, c, "test")
     land(
@@ -58,12 +37,10 @@ def store(approved, restricted_registry):
     s.close()
 
 
-def test_binding_reads_published_rows_and_filters_restricted(store):
+def test_binding_reads_published_rows_of_every_source(store):
     got = load_market_inputs(store, as_of=LATE)
     assert isinstance(got, MarketInputs)
-    assert got.prices.column("source_code").to_pylist() == ["massive"]
-    allowed = load_market_inputs(store, as_of=LATE, allowed_restricted=frozenset({"vendr"}))
-    assert sorted(allowed.prices.column("source_code").to_pylist()) == ["massive", "vendr"]
+    assert sorted(got.prices.column("source_code").to_pylist()) == ["massive", "vendr"]
     assert got.snapshots.num_rows == 1
     assert got.identifiers.column("id_value").to_pylist() == ["srcx:TOKA"]
 
@@ -115,7 +92,7 @@ def test_approved_but_unpublished_datasets_give_empty_tables(approved):
 
 def test_empty_and_non_empty_tables_share_the_contract_schema(store):
     got = load_market_inputs(store, as_of=LATE)
-    assert got.prices.num_rows == 1
+    assert got.prices.num_rows == 2
     assert got.prices.schema.equals(PRICES.schema)
     assert got.snapshots.schema.equals(INDEX_SNAPSHOTS.schema)
     assert load_market_inputs(store, as_of=ts("2025-06-01T00:00:00")).prices.schema.equals(
@@ -136,9 +113,7 @@ def test_identifiers_as_of_reproduces_a_read(store):
     assert load_market_inputs(store, as_of=LATE, identifiers_as_of=early).identifiers.num_rows == 0
 
 
-def test_restricted_sources_are_filtered_in_snapshots_and_identifiers(
-    approved, restricted_registry
-):
+def test_no_source_is_filtered_in_snapshots_and_identifiers(approved):
     for c in (INDEX_SNAPSHOTS, INSTRUMENT_IDENTIFIERS):
         approve_contract(approved, c, "test")
     land(approved, INDEX_SNAPSHOTS, [snapshot_row(), snapshot_row(source_code="vendr")])
@@ -151,27 +126,22 @@ def test_restricted_sources_are_filtered_in_snapshots_and_identifiers(
     assert publish_pending(approved, now=NOW).exit_code == 0
     with Store.open(approved) as s:
         got = load_market_inputs(s, as_of=LATE)
-        allowed = load_market_inputs(s, as_of=LATE, allowed_restricted=frozenset({"vendr"}))
-    assert got.snapshots.column("source_code").to_pylist() == ["srcx"]
-    assert got.identifiers.column("source_code").to_pylist() == ["mapper"]
-    assert allowed.snapshots.num_rows == 2
-    assert allowed.identifiers.num_rows == 2
+    assert got.snapshots.num_rows == 2
+    assert got.identifiers.num_rows == 2
 
 
-def test_unregistered_sources_are_denied(approved, restricted_registry):
+def test_undeclared_sources_are_read(approved):
     approve_contract(approved, PRICES, "test")
     land(approved, PRICES, [price_row(), price_row(source_code="ghost", source_symbol="GHO")])
     assert publish_pending(approved, now=NOW).exit_code == 0
     with Store.open(approved) as s:
         got = load_market_inputs(s, as_of=LATE)
-        allowed = load_market_inputs(s, as_of=LATE, allowed_restricted=frozenset({"ghost"}))
-    assert got.prices.column("source_code").to_pylist() == ["massive"]
-    assert allowed.prices.column("source_code").to_pylist() == ["massive"]
+    assert sorted(got.prices.column("source_code").to_pylist()) == ["ghost", "massive"]
 
 
-def test_identifier_rows_naming_a_restricted_source_are_filtered(approved, restricted_registry):
+def test_identifier_rows_naming_any_source_are_read(approved):
     approve_contract(approved, INSTRUMENT_IDENTIFIERS, "test")
-    # Both rows are stamped by the open mapper; the second maps a symbol of the restricted vendor.
+    # Both rows are stamped by the mapper; the second maps a symbol of another source.
     land(
         approved,
         INSTRUMENT_IDENTIFIERS,
@@ -180,12 +150,10 @@ def test_identifier_rows_naming_a_restricted_source_are_filtered(approved, restr
     assert publish_pending(approved, now=NOW).exit_code == 0
     with Store.open(approved) as s:
         got = load_market_inputs(s, as_of=LATE)
-        allowed = load_market_inputs(s, as_of=LATE, allowed_restricted=frozenset({"vendr"}))
-    assert got.identifiers.column("id_value").to_pylist() == ["srcx:TOKA"]
-    assert sorted(allowed.identifiers.column("id_value").to_pylist()) == ["srcx:TOKA", "vendr:VND"]
+    assert sorted(got.identifiers.column("id_value").to_pylist()) == ["srcx:TOKA", "vendr:VND"]
 
 
-def test_each_contract_is_read_at_its_own_major(approved, restricted_registry):
+def test_each_contract_is_read_at_its_own_major(approved):
     approve_contract(approved, PRICES, "test")
     land(approved, PRICES, [price_row()])
     assert publish_pending(approved, now=NOW).exit_code == 0

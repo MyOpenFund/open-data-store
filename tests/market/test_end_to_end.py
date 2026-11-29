@@ -9,7 +9,6 @@ import pytest
 from conftest import NOW, action_row, identifier_row, price_row, snapshot_row, ts
 from test_publisher import land
 
-from open_data_store import sources
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
     INDEX_SNAPSHOTS,
@@ -24,7 +23,6 @@ from open_data_store.market.returns import resolve_actions, resolve_prices, tota
 from open_data_store.market.store import load_market_inputs
 from open_data_store.publisher import approve_contract, publish_pending
 from open_data_store.reader import Store
-from open_data_store.sources import SourceInfo
 
 I1 = "mof:" + "1" * 32
 I2 = "mof:" + "2" * 32
@@ -38,20 +36,7 @@ EX_DATE = date(2025, 6, 16)  # TOKA's cash dividend
 
 
 @pytest.fixture
-def registry(monkeypatch):
-    declared = [
-        SourceInfo("srcx", "open", "https://example.test/x", "X", "open"),
-        SourceInfo("mapper", "open", "https://example.test/m", "M", "open"),
-        SourceInfo("vendr", "vendor terms", "https://example.test/v", "V", "restricted"),
-    ]
-    real = sources.discover_sources
-    monkeypatch.setattr(
-        sources, "discover_sources", lambda extra=None: real([*(extra or []), *declared])
-    )
-
-
-@pytest.fixture
-def store(approved, registry):
+def store(approved):
     for c in MARKET_CONTRACTS:
         approve_contract(approved, c, "test")
     prices = []
@@ -60,7 +45,7 @@ def store(approved, registry):
         prices.append(price_row(source_symbol="TOKA", close=100.0 + i, **base))
         if d <= LAST_B:
             prices.append(price_row(source_symbol="TOKB", close=50.0 - i, **base))
-    # Rows the licence gate must drop: a restricted source and an unregistered one.
+    # Rows of two other sources: the reader keeps them, the recipes' source choice ignores them.
     prices.append(price_row(source_code="vendr", source_symbol="TOKA", valid_date=DAYS[0]))
     prices.append(price_row(source_code="ghost", source_symbol="TOKA", valid_date=DAYS[0]))
     land(approved, PRICES, prices, run_id="p1")
@@ -123,7 +108,8 @@ def _close(table, instrument, day):
 
 def test_publish_load_and_run_every_recipe(store):
     m = load_market_inputs(store, as_of=AS_OF)
-    assert set(m.prices["source_code"].to_pylist()) == {"srcx"}  # vendr and ghost dropped
+    # No row is filtered by source.
+    assert set(m.prices["source_code"].to_pylist()) == {"srcx", "vendr", "ghost"}
 
     kw = dict(index_code="idx1", as_of=AS_OF)
     intervals = membership_intervals(m.snapshots, m.identifiers, **kw)
