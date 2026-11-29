@@ -26,6 +26,7 @@ from open_data_store.config import StoreConfig
 from open_data_store.contracts.base import Contract
 from open_data_store.contracts.registry import discover_contracts
 from open_data_store.contracts.rules import RESERVED, BatchInvalid, conform, validate_contract
+from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.lake import LAKE, connect, qualified, quote_ident, registered
 from open_data_store.publisher.entities import (
     EntityConflict,
@@ -41,6 +42,8 @@ EXIT_OK, EXIT_FATAL, EXIT_DEGRADED = 0, 1, 3  # silent-failure doctrine
 BATCH_ID_RE = re.compile(r"[0-9a-f]{32}")
 LOCK = ".publisher.lock"
 DEFERRED = "deferred: an identity batch failed in this run"
+# A market batch whose source_code is undeclared because a sources batch failed in this run.
+SOURCES_DEFERRED = "deferred: sources batch failed in this run"
 MANIFEST_KEYS = (
     "batch_id",
     "contract",
@@ -402,9 +405,13 @@ class _Run:
         self.resolving, self.single_valued, self.now = resolving_schemes, single_valued_schemes, now
         self.links = load_links(con)
         self.identity = {c.name for c in contracts.values() if c.resolves_entities}
+        # declarations are published before the facts that need them (like identity batches)
+        self.first = self.identity | {SOURCES.name}
         # Set once an identity batch fails on infrastructure: the entities it carried are unknown
         # for the rest of the run, so an unresolved fact batch is deferred, not quarantined.
         self.identity_failed = False
+        # Same for a sources batch: the declarations it carried are unknown for the rest of the run.
+        self.sources_failed = False
 
     def all(self) -> None:
         batches = []
@@ -416,7 +423,7 @@ class _Run:
             if m is None:
                 self.quarantine(path, None, ["manifest_invalid"])
                 continue
-            first = 0 if m["contract"] in self.identity else 1  # entities before what needs them
+            first = 0 if m["contract"] in self.first else 1  # entities, sources before their users
             batches.append((first, str(m["written_at"]), path, m))
         for _, _, path, m in sorted(batches, key=lambda b: b[:2] + (b[2].name,)):
             try:
@@ -427,6 +434,16 @@ class _Run:
                 )
                 if m["contract"] in self.identity:
                     self.identity_failed = True
+                if m["contract"] == SOURCES.name:
+                    self.sources_failed = True
+
+    def _declared_sources(self) -> set[str]:
+        """source_code values of the published sources table (any vintage), read at check time
+        so declarations committed earlier in this run count; empty before the first one."""
+        if _published_columns(self.con, SOURCES) is None:
+            return set()
+        rows = self.con.execute(f"SELECT DISTINCT source_code FROM {_fq(SOURCES)}").fetchall()
+        return {r[0] for r in rows}
 
     def quarantine(self, path: Path, m: dict | None, reasons: list[str]) -> None:
         (path / "reason.json").write_text(
@@ -475,6 +492,16 @@ class _Run:
             self.rep.skipped_duplicates.append(bid)
             _move(path, self.cfg.landing, "_duplicates", path.parent.name, bid, self.rep.run_id)
             return None
+        if c.requires_declared_source:
+            undeclared = sorted(set(t["source_code"].to_pylist()) - self._declared_sources())
+            if undeclared:
+                # Never quarantined: left pending, a later run publishes it once its codes are
+                # declared (stores upgraded from 0.2.0 hold market batches of undeclared codes).
+                error = f"undeclared_source:{undeclared}"
+                if self.sources_failed:
+                    error = f"{SOURCES_DEFERRED}; {error}"
+                self.rep.errors.append({"batch_id": bid, "error": error})
+                return None
         new_links: list[tuple] = []
         if c.resolves_entities:
             try:

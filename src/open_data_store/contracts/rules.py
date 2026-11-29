@@ -146,6 +146,22 @@ def _check_instant_period(t: pa.Table) -> list[str]:
     return [f"instant_period_mismatch:{n}"] if n else []
 
 
+def _check_source_declaration(t: pa.Table) -> list[str]:
+    """A source declaration's code full-matches SOURCE_CODE_PATTERN and its licence is not blank,
+    so every stored row reads back as a valid SourceInfo (origin is checked by its vocabulary)."""
+    from open_data_store.sources import SOURCE_CODE_PATTERN  # sources imports contracts.base
+
+    out = []
+    pattern = f"^(?:{SOURCE_CODE_PATTERN.pattern})$"
+    n = _count(pc.invert(pc.match_substring_regex(t["source_code"], pattern)))
+    if n:
+        out.append(f"invalid_source_code:{n}")
+    n = _count(pc.equal(pc.utf8_trim_whitespace(t["licence"]), ""))
+    if n:
+        out.append(f"blank_licence:{n}")
+    return out
+
+
 # name -> (columns the check needs, check)
 ROW_CHECKS = {
     "ocr_confidence": (
@@ -153,6 +169,7 @@ ROW_CHECKS = {
         _check_ocr_confidence,
     ),
     "instant_period": (("frequency", "period_start"), _check_instant_period),
+    "source_declaration": (("source_code", "licence"), _check_source_declaration),
 }
 
 

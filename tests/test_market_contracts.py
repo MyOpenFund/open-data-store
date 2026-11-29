@@ -244,3 +244,23 @@ def test_fetch_log_requested_range_is_nullable():
         assert FETCH_LOG.column(col).nullable
     row = dict(_rows()[FETCH_LOG], requested_from=None, requested_to=None)
     assert conform(FETCH_LOG, table(FETCH_LOG, [row]), now=NOW).num_rows == 1
+
+
+def test_sources_contract_shape():
+    from open_data_store.contracts.standard.sources import SOURCES
+    from open_data_store.sources import ORIGINS
+
+    validate_contract(SOURCES)
+    assert (SOURCES.name, SOURCES.version, SOURCES.kind) == ("sources", "1.0.0", "fact")
+    assert SOURCES.owner == "open-data-store"
+    assert SOURCES.natural_key == ("source_code", "valid_date")
+    assert SOURCES.entity_column_pair is None
+    assert SOURCES.partition_by == ()
+    assert SOURCES.column("origin").allowed == ORIGINS
+    assert not SOURCES.column("origin").nullable
+    assert not SOURCES.column("licence").nullable
+    for flag in ("redistribution", "public_display", "ml_training"):
+        assert SOURCES.column(flag).nullable
+        assert SOURCES.column(flag).type == pa.bool_()
+    assert SOURCES not in MARKET_CONTRACTS
+    assert "sources" in {k[0] for k in discover_contracts()}

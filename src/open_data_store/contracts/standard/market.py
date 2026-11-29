@@ -95,6 +95,7 @@ def _contract(name, doc, columns, natural_key):
         natural_key=natural_key,
         entity_column_pair=None,
         partition_by=("source_code",),
+        requires_declared_source=True,
     )
 
 
