@@ -42,6 +42,8 @@ EXIT_OK, EXIT_FATAL, EXIT_DEGRADED = 0, 1, 3  # silent-failure doctrine
 BATCH_ID_RE = re.compile(r"[0-9a-f]{32}")
 LOCK = ".publisher.lock"
 DEFERRED = "deferred: an identity batch failed in this run"
+# A market batch whose source_code is undeclared because a sources batch failed in this run.
+SOURCES_DEFERRED = "deferred: sources batch failed in this run"
 MANIFEST_KEYS = (
     "batch_id",
     "contract",
@@ -408,6 +410,8 @@ class _Run:
         # Set once an identity batch fails on infrastructure: the entities it carried are unknown
         # for the rest of the run, so an unresolved fact batch is deferred, not quarantined.
         self.identity_failed = False
+        # Same for a sources batch: the declarations it carried are unknown for the rest of the run.
+        self.sources_failed = False
 
     def all(self) -> None:
         batches = []
@@ -430,6 +434,8 @@ class _Run:
                 )
                 if m["contract"] in self.identity:
                     self.identity_failed = True
+                if m["contract"] == SOURCES.name:
+                    self.sources_failed = True
 
     def _declared_sources(self) -> set[str]:
         """source_code values of the published sources table (any vintage), read at check time
@@ -475,10 +481,6 @@ class _Run:
             )
         except BatchInvalid as exc:
             return self.quarantine(path, m, exc.reasons)
-        if c.requires_declared_source:
-            undeclared = sorted(set(t["source_code"].to_pylist()) - self._declared_sources())
-            if undeclared:
-                return self.quarantine(path, m, [f"undeclared_source:{undeclared}"])
         rows_hash = content_hash(t)
         if batch_id_for(c, rows_hash) != bid or m["batch_id"] != bid:
             return self.quarantine(path, m, ["batch_id_mismatch"])
@@ -490,6 +492,16 @@ class _Run:
             self.rep.skipped_duplicates.append(bid)
             _move(path, self.cfg.landing, "_duplicates", path.parent.name, bid, self.rep.run_id)
             return None
+        if c.requires_declared_source:
+            undeclared = sorted(set(t["source_code"].to_pylist()) - self._declared_sources())
+            if undeclared:
+                # Never quarantined: left pending, a later run publishes it once its codes are
+                # declared (stores upgraded from 0.2.0 hold market batches of undeclared codes).
+                error = f"undeclared_source:{undeclared}"
+                if self.sources_failed:
+                    error = f"{SOURCES_DEFERRED}; {error}"
+                self.rep.errors.append({"batch_id": bid, "error": error})
+                return None
         new_links: list[tuple] = []
         if c.resolves_entities:
             try:

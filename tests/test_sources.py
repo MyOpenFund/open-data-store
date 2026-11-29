@@ -139,13 +139,16 @@ def test_infos_from_table_latest_declaration_wins():
 def test_two_declarations_of_one_code_in_one_batch_refused(tmp_path):
     from datetime import UTC, datetime
 
+    import pyarrow as pa
+
     from open_data_store.contracts.rules import BatchInvalid
     from open_data_store.contracts.standard.sources import SOURCES
     from open_data_store.sources import sources_table
     from open_data_store.writer import write_batch
 
-    t0 = datetime(2026, 3, 1, 12, tzinfo=UTC)
-    table = sources_table([_src("a", "one"), _src("a", "two")], known_at=t0)
+    t0 = datetime(2026, 3, 1, 12, tzinfo=UTC)  # sources_table refuses it earlier: build by hand
+    one, two = (sources_table([_src("a", lic)], known_at=t0) for lic in ("one", "two"))
+    table = pa.concat_tables([one, two])
     with pytest.raises(BatchInvalid, match="duplicate_natural_key"):
         write_batch(SOURCES, table, landing_root=tmp_path, run_id="r", producer="t", now=t0)
 
@@ -210,3 +213,111 @@ def test_describe_sources_stored_wins_and_marks_undeclared(approved, monkeypatch
         got = sources.describe_sources(s, present=["legacy", "massive"])
     assert got["massive"].licence == "stored terms"
     assert got["legacy"] is None
+
+
+# --- final-review fix wave ---
+
+
+def test_positional_0_2_0_call_is_refused_naming_the_field():
+    """0.2.0 order was (code, licence, terms_url, attribution, access): "restricted" now lands on
+    redistribution, which must be a bool or None."""
+    with pytest.raises(ContractError, match="redistribution"):
+        SourceInfo("x", "lic", "url", "attr", "restricted")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("redistribution", "yes"),
+        ("public_display", 1),
+        ("ml_training", "false"),
+        ("terms_url", None),
+        ("attribution", 3),
+    ],
+)
+def test_source_info_field_types(field, value):
+    with pytest.raises(ContractError, match=field):
+        SourceInfo("my_broker", "terms", **{field: value})
+
+
+def test_sources_table_dedupes_identical_entries():
+    from datetime import UTC, datetime
+
+    from open_data_store.sources import sources_table
+
+    t = sources_table([_src("a"), _src("a"), _src("b")], known_at=datetime(2026, 3, 1, tzinfo=UTC))
+    assert t.column("source_code").to_pylist() == ["a", "b"]
+
+
+def test_sources_table_refuses_two_different_declarations_of_one_code():
+    from datetime import UTC, datetime
+
+    from open_data_store.sources import sources_table
+
+    with pytest.raises(ValueError, match="'a'"):
+        sources_table(
+            [_src("a", "one"), _src("a", "two")], known_at=datetime(2026, 3, 1, tzinfo=UTC)
+        )
+
+
+def _sources_rows(**over):
+    from datetime import UTC, datetime
+
+    from open_data_store.sources import sources_table
+
+    t = sources_table([_src("a")], known_at=datetime(2026, 3, 1, tzinfo=UTC))
+    row = {**t.to_pylist()[0], **over}
+    return t, row
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"source_code": "Bad-Code"}, "invalid_source_code:1"),
+        ({"source_code": "a" * 64}, "invalid_source_code:1"),
+        ({"licence": "   "}, "blank_licence:1"),
+        ({"licence": ""}, "blank_licence:1"),
+    ],
+)
+def test_sources_row_check_refuses_bad_rows(over, reason):
+    import pyarrow as pa
+
+    from open_data_store.contracts.rules import BatchInvalid, conform
+    from open_data_store.contracts.standard.sources import SOURCES
+
+    t, row = _sources_rows(**over)
+    with pytest.raises(BatchInvalid) as exc:
+        conform(SOURCES, pa.Table.from_pylist([row], schema=t.schema))
+    assert reason in exc.value.reasons
+
+
+def test_sources_row_check_refuses_unknown_origin():
+    import pyarrow as pa
+
+    from open_data_store.contracts.rules import BatchInvalid, conform
+    from open_data_store.contracts.standard.sources import SOURCES
+
+    t, row = _sources_rows(origin="user")
+    with pytest.raises(BatchInvalid):
+        conform(SOURCES, pa.Table.from_pylist([row], schema=t.schema))
+
+
+def test_sources_row_check_accepts_good_rows():
+    from open_data_store.contracts.rules import conform
+    from open_data_store.contracts.standard.sources import SOURCES
+
+    t, _ = _sources_rows()
+    assert "source_declaration" in SOURCES.checks
+    assert conform(SOURCES, t).num_rows == 1
+
+
+def test_infos_from_table_skips_an_invalid_stored_row_with_a_warning():
+    import pyarrow as pa
+
+    from open_data_store.sources import infos_from_table
+
+    t, bad = _sources_rows(source_code="b", licence="  ")
+    mixed = pa.concat_tables([t, pa.Table.from_pylist([bad], schema=t.schema)])
+    with pytest.warns(UserWarning, match="'b'"):
+        got = infos_from_table(mixed)
+    assert set(got) == {"a"}
