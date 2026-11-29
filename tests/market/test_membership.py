@@ -714,9 +714,9 @@ def test_shift_never_extends_a_stale_snapshot():
         (M1, p, date(2020, 3, 16), "srcx"),
         (M1, d, None, "srcx"),
         (M2, p, date(2020, 3, 16), "srcx"),
-        (M3, date(2020, 3, 23), None, "srcx"),
+        (M3, d, None, "srcx"),  # stale transition: the entrant is not shifted
     ]
-    gap = [date(2020, 3, 16) + timedelta(days=k) for k in range(7)]
+    gap = [date(2020, 3, 16) + timedelta(days=k) for k in range((d - date(2020, 3, 16)).days)]
     for r in out.to_pylist():
         assert not any(
             r["valid_from"] <= t and (r["valid_to"] is None or t < r["valid_to"]) for t in gap
@@ -833,3 +833,80 @@ def test_as_of_before_D_sees_no_shift():
     out = _run(snaps, ids, as_of, **kw)
     assert _rows(out) == _rows(_run(snaps, ids, as_of))
     assert _rows(out) == [(M1, P_FEB, None, "srcx"), (M2, P_FEB, None, "srcx")]
+
+
+def test_reentry_with_reviews_gives_two_disjoint_intervals():
+    jan, feb, mar = date(2020, 1, 31), P_FEB, D_MAR
+    snaps = _snaps((jan, "AAA"), (jan, "BBB"), (feb, "AAA"), (mar, "AAA"), (mar, "BBB"))
+    ids = _ids(("srcx:AAA", M1), ("srcx:BBB", M2))
+    out = _run(snaps, ids, AS_OF, calendar=_cal((date(2020, 2, 21),), (date(2020, 3, 20),)))
+    assert _rows(out) == [
+        (M1, jan, None, "srcx"),
+        (M2, jan, date(2020, 2, 21), "srcx"),
+        (M2, date(2020, 3, 20), None, "srcx"),
+    ]
+    runs = [r for r in _rows(out) if r[0] == M2]
+    assert all(r[2] is None or r[1] < r[2] for r in runs)
+    assert runs[0][2] < runs[1][1]
+
+
+def test_boundary_equal_to_staleness_cap():
+    # Not stale (gap == cap): the review on D = P + cap gives the strict output.
+    p, d = date(2020, 1, 1), date(2020, 1, 11)
+    snaps, ids = _swap(p, d)
+    out = _run(snaps, ids, date(2020, 1, 12), staleness_days=10, calendar=_cal((d,)))
+    assert _rows(out) == [
+        (M1, p, None, "srcx"),
+        (M2, p, d, "srcx"),
+        (M3, d, None, "srcx"),
+    ]
+    # Stale, review exactly on P + cap: the exit ends there, the entrant starts at D.
+    p, d = date(2020, 1, 31), date(2020, 4, 30)
+    snaps, ids = _swap(p, d)
+    cal = _cal((date(2020, 3, 16),))
+    out = _run(snaps, ids, date(2020, 5, 5), staleness_days=45, calendar=cal)
+    assert _rows(out) == [
+        (M1, p, date(2020, 3, 16), "srcx"),
+        (M1, d, None, "srcx"),
+        (M2, p, date(2020, 3, 16), "srcx"),
+        (M3, d, None, "srcx"),
+    ]
+
+
+def _switch():
+    """P (2020-02-29) filed by srcy {AAA, BBB}, D (2020-03-31) by srcx {AAA, CCC}."""
+    y = dict(source_code="srcy")
+    snaps = pa.concat_tables(
+        [_snaps((P_FEB, "AAA", y), (P_FEB, "BBB", y)), _snaps((D_MAR, "AAA"), (D_MAR, "CCC"))]
+    )
+    ids = _ids(("srcy:AAA", M1), ("srcy:BBB", M2), ("srcx:AAA", M1), ("srcx:CCC", M3))
+    return snaps, ids
+
+
+def test_source_switch_between_snapshots_changes():
+    snaps, ids = _switch()
+    srcy = dict(snapshot_source_code="srcy")
+    changes = _chg(
+        ("CCC", "add", date(2020, 3, 10)),  # srcx: the source of D
+        ("BBB", "remove", date(2020, 3, 16), srcy),  # srcy: the source of P
+        ("CCC", "add", date(2020, 3, 5), srcy),  # wrong source for an add
+        ("BBB", "remove", date(2020, 3, 20)),  # wrong source for a remove
+    )
+    out = _run(snaps, ids, AS_OF, precedence=("srcx", "srcy"), changes=changes)
+    assert _rows(out) == [
+        (M1, P_FEB, D_MAR, "srcy"),
+        (M1, D_MAR, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 16), "srcy"),
+        (M3, date(2020, 3, 10), None, "srcx"),
+    ]
+
+
+def test_source_switch_between_snapshots_review():
+    snaps, ids = _switch()
+    out = _run(snaps, ids, AS_OF, precedence=("srcx", "srcy"), calendar=_cal((date(2020, 3, 23),)))
+    assert _rows(out) == [
+        (M1, P_FEB, D_MAR, "srcy"),
+        (M1, D_MAR, None, "srcx"),
+        (M2, P_FEB, date(2020, 3, 23), "srcy"),
+        (M3, date(2020, 3, 23), None, "srcx"),
+    ]
