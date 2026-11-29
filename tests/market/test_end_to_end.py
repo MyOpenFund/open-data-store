@@ -7,7 +7,7 @@ from datetime import date
 import pyarrow.compute as pc
 import pytest
 from conftest import NOW, action_row, identifier_row, price_row, snapshot_row, ts
-from test_publisher import land
+from test_publisher import declare, land
 
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
@@ -39,6 +39,7 @@ EX_DATE = date(2025, 6, 16)  # TOKA's cash dividend
 def store(approved):
     for c in MARKET_CONTRACTS:
         approve_contract(approved, c, "test")
+    declare(approved, "srcx", "vendr", "ghost", "massive", "mapper")
     prices = []
     for i, (d, k) in enumerate(zip(DAYS, CLOSES, strict=True)):
         base = dict(source_code="srcx", valid_date=d, known_at=k)

@@ -26,6 +26,7 @@ from open_data_store.config import StoreConfig
 from open_data_store.contracts.base import Contract
 from open_data_store.contracts.registry import discover_contracts
 from open_data_store.contracts.rules import RESERVED, BatchInvalid, conform, validate_contract
+from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.lake import LAKE, connect, qualified, quote_ident, registered
 from open_data_store.publisher.entities import (
     EntityConflict,
@@ -402,6 +403,8 @@ class _Run:
         self.resolving, self.single_valued, self.now = resolving_schemes, single_valued_schemes, now
         self.links = load_links(con)
         self.identity = {c.name for c in contracts.values() if c.resolves_entities}
+        # declarations are published before the facts that need them (like identity batches)
+        self.first = self.identity | {SOURCES.name}
         # Set once an identity batch fails on infrastructure: the entities it carried are unknown
         # for the rest of the run, so an unresolved fact batch is deferred, not quarantined.
         self.identity_failed = False
@@ -416,7 +419,7 @@ class _Run:
             if m is None:
                 self.quarantine(path, None, ["manifest_invalid"])
                 continue
-            first = 0 if m["contract"] in self.identity else 1  # entities before what needs them
+            first = 0 if m["contract"] in self.first else 1  # entities, sources before their users
             batches.append((first, str(m["written_at"]), path, m))
         for _, _, path, m in sorted(batches, key=lambda b: b[:2] + (b[2].name,)):
             try:
@@ -427,6 +430,14 @@ class _Run:
                 )
                 if m["contract"] in self.identity:
                     self.identity_failed = True
+
+    def _declared_sources(self) -> set[str]:
+        """source_code values of the published sources table (any vintage), read at check time
+        so declarations committed earlier in this run count; empty before the first one."""
+        if _published_columns(self.con, SOURCES) is None:
+            return set()
+        rows = self.con.execute(f"SELECT DISTINCT source_code FROM {_fq(SOURCES)}").fetchall()
+        return {r[0] for r in rows}
 
     def quarantine(self, path: Path, m: dict | None, reasons: list[str]) -> None:
         (path / "reason.json").write_text(
@@ -464,6 +475,10 @@ class _Run:
             )
         except BatchInvalid as exc:
             return self.quarantine(path, m, exc.reasons)
+        if c.requires_declared_source:
+            undeclared = sorted(set(t["source_code"].to_pylist()) - self._declared_sources())
+            if undeclared:
+                return self.quarantine(path, m, [f"undeclared_source:{undeclared}"])
         rows_hash = content_hash(t)
         if batch_id_for(c, rows_hash) != bid or m["batch_id"] != bid:
             return self.quarantine(path, m, ["batch_id_mismatch"])

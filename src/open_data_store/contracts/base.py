@@ -51,6 +51,10 @@ class Contract:
     doc: str = ""
     checks: tuple[str, ...] = field(default=())  # names of extra row checks, see rules.ROW_CHECKS
     resolves_entities: bool = False
+    # Publisher behaviour, deliberately NOT in fingerprint() nor in the approved definition: the
+    # market contracts are already approved on production stores and must stay so. True makes the
+    # publisher quarantine a batch whose source_code has no row in the published sources table.
+    requires_declared_source: bool = False
 
     @property
     def major(self) -> int:

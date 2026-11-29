@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 from conftest import NOW, identifier_row, price_row, snapshot_row, ts
-from test_publisher import land
+from test_publisher import declare, land
 
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
@@ -24,6 +24,7 @@ LATE = ts("2026-06-01T00:00:00")
 def store(approved):
     for c in (PRICES, INDEX_SNAPSHOTS, INSTRUMENT_IDENTIFIERS):
         approve_contract(approved, c, "test")
+    declare(approved, "massive", "vendr", "srcx", "mapper")
     land(
         approved,
         PRICES,
@@ -116,6 +117,7 @@ def test_identifiers_as_of_reproduces_a_read(store):
 def test_no_source_is_filtered_in_snapshots_and_identifiers(approved):
     for c in (INDEX_SNAPSHOTS, INSTRUMENT_IDENTIFIERS):
         approve_contract(approved, c, "test")
+    declare(approved, "srcx", "vendr", "mapper")
     land(approved, INDEX_SNAPSHOTS, [snapshot_row(), snapshot_row(source_code="vendr")])
     land(
         approved,
@@ -130,8 +132,9 @@ def test_no_source_is_filtered_in_snapshots_and_identifiers(approved):
     assert got.identifiers.num_rows == 2
 
 
-def test_undeclared_sources_are_read(approved):
+def test_every_declared_source_is_read(approved):
     approve_contract(approved, PRICES, "test")
+    declare(approved, "massive", "ghost")
     land(approved, PRICES, [price_row(), price_row(source_code="ghost", source_symbol="GHO")])
     assert publish_pending(approved, now=NOW).exit_code == 0
     with Store.open(approved) as s:
@@ -141,6 +144,7 @@ def test_undeclared_sources_are_read(approved):
 
 def test_identifier_rows_naming_any_source_are_read(approved):
     approve_contract(approved, INSTRUMENT_IDENTIFIERS, "test")
+    declare(approved, "srcx", "mapper")
     # Both rows are stamped by the mapper; the second maps a symbol of another source.
     land(
         approved,
@@ -155,6 +159,7 @@ def test_identifier_rows_naming_any_source_are_read(approved):
 
 def test_each_contract_is_read_at_its_own_major(approved):
     approve_contract(approved, PRICES, "test")
+    declare(approved, "massive")
     land(approved, PRICES, [price_row()])
     assert publish_pending(approved, now=NOW).exit_code == 0
     # An approved, unpublished later major must not hide the published v1 rows.
