@@ -3,7 +3,8 @@
 ## 0.4.0
 
 - New standard contracts `index_calendar` (index review and rebalance events) and `index_changes`
-  (dated constituent adds and removes), both v1.
+  (dated constituent adds and removes), both v1. `index_calendar` refuses a row whose
+  `last_old_session` is not before its `valid_date` (row check `calendar_session_order`).
 - `load_market_inputs` reads both latest, like the identifiers (`MarketInputs.calendar`,
   `MarketInputs.changes`).
 - `membership_intervals` and `unresolved_members` take `calendar=None` and `changes=None`. The

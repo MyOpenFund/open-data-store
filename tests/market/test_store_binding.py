@@ -283,6 +283,35 @@ def test_changes_read_latest_not_as_of(approved):
     assert got.snapshots.num_rows == 0
 
 
+def test_calendar_and_changes_bounded_by_identifiers_as_of(approved):
+    # A vintage known after identifiers_as_of is not read: the calendar keeps its earlier vintage,
+    # the changes row (known only later) is excluded.
+    for c in (INDEX_SNAPSHOTS, INDEX_CALENDAR, INDEX_CHANGES):
+        approve_contract(approved, c, "test")
+    declare(approved, "srcx")
+    early, late = ts("2026-11-01T00:00:00"), ts("2026-12-01T00:00:00")
+    batches = (
+        ("r1", INDEX_SNAPSHOTS, [snapshot_row(known_at=early)]),
+        ("r2", INDEX_CALENDAR, [_calendar_row(known_at=early, status="rule")]),
+        ("r3", INDEX_CALENDAR, [_calendar_row(known_at=late, status="verified")]),
+        ("r4", INDEX_CHANGES, [_changes_row(known_at=late)]),
+    )
+    now = ts("2026-12-02T00:00:00")
+    for run_id, c, rows in batches:
+        write_batch(
+            c, table(c, rows), landing_root=approved.landing, run_id=run_id, producer="t", now=now
+        )
+    assert publish_pending(approved, now=now).exit_code == 0
+    with Store.open(approved) as s:
+        mid = load_market_inputs(s, as_of=now, identifiers_as_of=ts("2026-11-15T00:00:00"))
+        after = load_market_inputs(s, as_of=now, identifiers_as_of=now)
+    assert mid.calendar.column("status").to_pylist() == ["rule"]
+    assert mid.changes.num_rows == 0
+    assert mid.changes.schema.equals(INDEX_CHANGES.schema)
+    assert after.calendar.column("status").to_pylist() == ["verified"]
+    assert after.changes.num_rows == 1
+
+
 def test_missing_datasets_give_empty_tables(store):
     got = load_market_inputs(store, as_of=LATE)
     assert got.calendar.num_rows == 0

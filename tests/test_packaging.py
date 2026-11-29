@@ -66,7 +66,7 @@ def test_credit():
     assert urls["Homepage"] == "https://github.com/MyOpenFund/open-data-store"
     assert urls["Source"] == "https://github.com/MyOpenFund/open-data-store"
     assert urls["Issues"] == "https://github.com/MyOpenFund/open-data-store/issues"
-    assert "Changelog" not in urls  # no CHANGELOG in this repo
+    assert "Changelog" not in urls  # CHANGELOG.md ships in the repo; no project URL declared
     assert project["readme"] == "README.md"
 
 

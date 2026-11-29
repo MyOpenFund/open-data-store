@@ -28,7 +28,9 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    undeclared code is not quarantined, it stays in `landing/` with an `undeclared_source` error in
    the report until a later run finds its declaration. Upgrading a store from 0.2.0: follow
    `docs/MIGRATION.md` (0.3.0) — approve `sources:1`, start once with only the declarations of
-   the codes already in the store, then land new market batches.
+   the codes already in the store, then land new market batches. From 0.4.0, also approve
+   `index_calendar:1 index_changes:1` (space-separated, like the other approvals in
+   `OPEN_DATA_STORE_APPROVE`) before their first batches land.
 4. To publish again, put new batches in `landing/` and start the stack again.
 
 Producers on the same machine write into `<OPEN_DATA_STORE_HOST_DIR>/landing`. Producers elsewhere
