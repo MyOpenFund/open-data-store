@@ -100,16 +100,21 @@ provider series and session), `corporate_actions` (splits, dividends, spin-offs,
 where corporate actions are missing; never mixed into `prices`),
 `index_snapshots` (index membership per snapshot date), `instrument_identifiers` (dated mappings
 of provider symbols and FIGI/ISIN/CIK to an opaque `mof:` instrument id) and `fetch_log` (what was
-fetched, with its status). Approve them on a store before producers publish.
+fetched, with its status). Approve them, and the `sources` contract, on a store before producers
+publish; on a store upgraded from 0.2.0, publish the declarations of the codes it already holds
+before landing new market batches (`docs/MIGRATION.md`, 0.3.0).
 
 **Sources: declared, never enforced.** One install has one owner, and everything in the owner's
 base is readable by the owner: licences are the owner's responsibility, so the tools record them
 and never enforce them. A declaration is stored in the `sources` dataset (contract `sources`, one
 row per code and vintage) and arrives through the `open_data_store.sources` entry-point group
-(adapters) or from a file (`sources_table`). The publisher refuses market rows whose `source_code`
-is not declared; readers (`Store.read_asof`, `load_market_inputs`) filter nothing.
-`published_sources(store, as_of=None)` reads the declarations; `describe_sources(store, present=...)`
-merges them with installed adapters' and gives `None` for undeclared codes.
+(adapters) or from a file (`sources_table`). The publisher does not publish market rows whose
+`source_code` is not declared: the batch stays pending in `landing/` with an
+`undeclared_source:[...]` error in the run report, and a later run publishes it once the code is
+declared. Readers (`Store.read_asof`, `load_market_inputs`) filter nothing.
+`published_sources(store, *, as_of=None)` reads the declarations (a stored row that is not a valid
+declaration is skipped with a warning); `describe_sources(store=None, *, present=())` merges them
+with installed adapters' and gives `None` for undeclared codes.
 
 | Field | Type | Meaning |
 |---|---|---|
