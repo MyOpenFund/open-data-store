@@ -80,6 +80,19 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## 0.4.0: index calendar and dated changes
+
+No migration for existing callers. `membership_intervals` and `unresolved_members` take the new
+keywords `calendar=None` and `changes=None`; without them the result is the strict rule, as
+before. The two new standard contracts `index_calendar` and `index_changes` must be approved on a
+store before producers publish them. `load_market_inputs` now also returns them
+(`MarketInputs.calendar`, `.changes`), as optional fields with empty defaults.
+
+Operators (for example the NAS stack): set `OPEN_DATA_STORE_REF` to the 0.4.0 release, add
+`index_calendar:1 index_changes:1` to `OPEN_DATA_STORE_APPROVE` (with
+`OPEN_DATA_STORE_APPROVED_BY`) and redeploy. The six existing market contracts keep their
+fingerprints and approvals.
+
 ## 0.3.0: user sources
 
 **Breaking API** (`open_data_store.sources` and `open_data_store.market.store`):

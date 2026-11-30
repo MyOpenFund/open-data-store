@@ -13,9 +13,14 @@ from open_data_store.contracts.standard._common import BITEMPORAL_COLUMNS
 __all__ = [
     "ACTION_TYPES",
     "AMOUNT_BASES",
+    "CALENDAR_EVENT_TYPES",
+    "CALENDAR_STATUSES",
     "CORPORATE_ACTIONS",
     "FETCH_LOG",
     "FETCH_STATUSES",
+    "INDEX_CALENDAR",
+    "INDEX_CHANGES",
+    "INDEX_CHANGE_KINDS",
     "INDEX_SNAPSHOTS",
     "INSTRUMENT_IDENTIFIERS",
     "KNOWN_AT_BASES",
@@ -64,6 +69,9 @@ MARKET_ID_SCHEMES = (
 )
 FETCH_STATUSES = ("ok", "empty", "not_found", "partial", "error")
 LINK_REASONS = ("successor", "venue_change", "manual")
+CALENDAR_EVENT_TYPES = ("review", "rebalance")
+CALENDAR_STATUSES = ("verified", "rule", "projected")
+INDEX_CHANGE_KINDS = ("add", "remove")
 
 _LICENCE = "per-source; see the source registry"
 _CURRENCY_DOC = "ISO 4217, plus minor units as quoted: GBp, ZAc, ILA."
@@ -83,7 +91,7 @@ _KNOWN_AT_BASIS = Column(
 )
 
 
-def _contract(name, doc, columns, natural_key):
+def _contract(name, doc, columns, natural_key, checks=()):
     return Contract(
         name=name,
         version="1.0.0",
@@ -96,6 +104,7 @@ def _contract(name, doc, columns, natural_key):
         entity_column_pair=None,
         partition_by=("source_code",),
         requires_declared_source=True,
+        checks=checks,
     )
 
 
@@ -255,6 +264,92 @@ FETCH_LOG = _contract(
     ("source_code", "source_symbol", "fetch_id", "valid_date"),
 )
 
+INDEX_CALENDAR = _contract(
+    "index_calendar",
+    "One row per index review or rebalance event. valid_date is the effective date.",
+    (
+        Column(
+            "index_code", pa.string(), nullable=False, doc="Index code, as the source names it."
+        ),
+        Column(
+            "event_type",
+            pa.string(),
+            nullable=False,
+            allowed=CALENDAR_EVENT_TYPES,
+            doc="Kind of event: review or rebalance.",
+        ),
+        Column(
+            "last_old_session",
+            pa.date32(),
+            nullable=False,
+            doc="Last session under the old composition.",
+        ),
+        Column("announce_date", pa.date32(), doc="Date the event was announced, if known."),
+        Column(
+            "status",
+            pa.string(),
+            nullable=False,
+            allowed=CALENDAR_STATUSES,
+            doc="How the event date is known: verified, derived from a rule, or projected.",
+        ),
+        Column("reference", pa.string(), doc="Reference to the evidence for the event."),
+        Column(
+            "is_active",
+            pa.bool_(),
+            nullable=False,
+            doc="True for a current row; false retires a moved or cancelled event.",
+        ),
+    ),
+    ("source_code", "index_code", "event_type", "valid_date"),
+    checks=("calendar_session_order",),
+)
+
+INDEX_CHANGES = _contract(
+    "index_changes",
+    "One row per index constituent change. valid_date is the effective date.",
+    (
+        Column(
+            "index_code", pa.string(), nullable=False, doc="Index code, as the source names it."
+        ),
+        Column(
+            "snapshot_source_code",
+            pa.string(),
+            nullable=False,
+            doc="The index_snapshots source the symbol belongs to.",
+        ),
+        _SOURCE_SYMBOL,
+        Column(
+            "change",
+            pa.string(),
+            nullable=False,
+            allowed=INDEX_CHANGE_KINDS,
+            doc="Whether the symbol is added to or removed from the index.",
+        ),
+        Column("reason", pa.string(), doc="Reason for the change, if stated."),
+        Column("reference", pa.string(), doc="Reference to the evidence for the change."),
+        Column(
+            "evidence_source",
+            pa.string(),
+            nullable=False,
+            doc="Where the change was evidenced.",
+        ),
+        Column(
+            "is_active",
+            pa.bool_(),
+            nullable=False,
+            doc="True for a current row; false retires a corrected or cancelled change.",
+        ),
+    ),
+    (
+        "source_code",
+        "index_code",
+        "snapshot_source_code",
+        "source_symbol",
+        "change",
+        "valid_date",
+    ),
+)
+
 MARKET_CONTRACTS = (
     PRICES,
     CORPORATE_ACTIONS,
@@ -262,4 +357,6 @@ MARKET_CONTRACTS = (
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
     FETCH_LOG,
+    INDEX_CALENDAR,
+    INDEX_CHANGES,
 )

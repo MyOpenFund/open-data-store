@@ -1,13 +1,15 @@
 import dataclasses
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
-from conftest import NOW, identifier_row, price_row, snapshot_row, ts
+from conftest import NOW, identifier_row, price_row, snapshot_row, table, ts
 from test_publisher import declare, land
 
 from open_data_store.contracts.standard.market import (
     CORPORATE_ACTIONS,
     FETCH_LOG,
+    INDEX_CALENDAR,
+    INDEX_CHANGES,
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
     MARKET_CONTRACTS,
@@ -17,6 +19,7 @@ from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.market.store import MarketInputs, load_market_inputs
 from open_data_store.publisher import approve_contract, publish_pending
 from open_data_store.reader import Store
+from open_data_store.writer import write_batch
 
 LATE = ts("2026-06-01T00:00:00")
 
@@ -196,3 +199,122 @@ def test_load_market_inputs_returns_every_source(approved):
         "massive",
         "my_broker",
     ]
+
+
+def _calendar_row(**over):
+    base = dict(
+        index_code="idx1",
+        event_type="review",
+        last_old_session=date(2026, 12, 18),
+        announce_date=None,
+        status="verified",
+        reference=None,
+        is_active=True,
+        known_at_basis="announce_date",
+        valid_date=date(2026, 12, 21),
+        known_at=ts("2026-12-01T00:00:00"),
+        known_at_kind="published",
+        source_code="srcx",
+        source_doc_id=None,
+    )
+    base.update(over)
+    return base
+
+
+def _changes_row(**over):
+    base = dict(
+        index_code="idx1",
+        snapshot_source_code="srcx",
+        source_symbol="TOKA",
+        change="add",
+        reason=None,
+        reference=None,
+        evidence_source="doc",
+        is_active=True,
+        known_at_basis="announce_date",
+        valid_date=date(2026, 12, 21),
+        known_at=ts("2026-12-01T00:00:00"),
+        known_at_kind="published",
+        source_code="srcx",
+        source_doc_id=None,
+    )
+    base.update(over)
+    return base
+
+
+def _latest_store(approved, contract, row):
+    for c in (INDEX_SNAPSHOTS, contract):
+        approve_contract(approved, c, "test")
+    declare(approved, "srcx")
+    later = ts("2026-12-02T00:00:00")
+    for run_id, c, rows in (
+        ("r1", INDEX_SNAPSHOTS, [snapshot_row(known_at=ts("2026-12-01T00:00:00"))]),
+        ("r2", contract, [row]),
+    ):
+        write_batch(
+            c,
+            table(c, rows),
+            landing_root=approved.landing,
+            run_id=run_id,
+            producer="test",
+            now=later,
+        )
+    assert publish_pending(approved, now=later).exit_code == 0
+    return Store.open(approved)
+
+
+def test_calendar_read_latest_not_as_of(approved):
+    with _latest_store(approved, INDEX_CALENDAR, _calendar_row()) as s:
+        got = load_market_inputs(
+            s, as_of=ts("2020-01-01T00:00:00"), identifiers_as_of=ts("2026-12-02T00:00:00")
+        )
+    assert got.calendar.num_rows == 1
+    assert got.calendar.schema.equals(INDEX_CALENDAR.schema)
+    assert got.snapshots.num_rows == 0
+
+
+def test_changes_read_latest_not_as_of(approved):
+    with _latest_store(approved, INDEX_CHANGES, _changes_row()) as s:
+        got = load_market_inputs(
+            s, as_of=ts("2020-01-01T00:00:00"), identifiers_as_of=ts("2026-12-02T00:00:00")
+        )
+    assert got.changes.num_rows == 1
+    assert got.changes.schema.equals(INDEX_CHANGES.schema)
+    assert got.snapshots.num_rows == 0
+
+
+def test_calendar_and_changes_bounded_by_identifiers_as_of(approved):
+    # A vintage known after identifiers_as_of is not read: the calendar keeps its earlier vintage,
+    # the changes row (known only later) is excluded.
+    for c in (INDEX_SNAPSHOTS, INDEX_CALENDAR, INDEX_CHANGES):
+        approve_contract(approved, c, "test")
+    declare(approved, "srcx")
+    early, late = ts("2026-11-01T00:00:00"), ts("2026-12-01T00:00:00")
+    batches = (
+        ("r1", INDEX_SNAPSHOTS, [snapshot_row(known_at=early)]),
+        ("r2", INDEX_CALENDAR, [_calendar_row(known_at=early, status="rule")]),
+        ("r3", INDEX_CALENDAR, [_calendar_row(known_at=late, status="verified")]),
+        ("r4", INDEX_CHANGES, [_changes_row(known_at=late)]),
+    )
+    now = ts("2026-12-02T00:00:00")
+    for run_id, c, rows in batches:
+        write_batch(
+            c, table(c, rows), landing_root=approved.landing, run_id=run_id, producer="t", now=now
+        )
+    assert publish_pending(approved, now=now).exit_code == 0
+    with Store.open(approved) as s:
+        mid = load_market_inputs(s, as_of=now, identifiers_as_of=ts("2026-11-15T00:00:00"))
+        after = load_market_inputs(s, as_of=now, identifiers_as_of=now)
+    assert mid.calendar.column("status").to_pylist() == ["rule"]
+    assert mid.changes.num_rows == 0
+    assert mid.changes.schema.equals(INDEX_CHANGES.schema)
+    assert after.calendar.column("status").to_pylist() == ["verified"]
+    assert after.changes.num_rows == 1
+
+
+def test_missing_datasets_give_empty_tables(store):
+    got = load_market_inputs(store, as_of=LATE)
+    assert got.calendar.num_rows == 0
+    assert got.calendar.schema.equals(INDEX_CALENDAR.schema)
+    assert got.changes.num_rows == 0
+    assert got.changes.schema.equals(INDEX_CHANGES.schema)

@@ -104,6 +104,13 @@ fetched, with its status). Approve them, and the `sources` contract, on a store 
 publish; on a store upgraded from 0.2.0, publish the declarations of the codes it already holds
 before landing new market batches (`docs/MIGRATION.md`, 0.3.0).
 
+Two more (v1, `fact`) date the membership boundaries: `index_calendar` (one row per index review
+or rebalance event: `event_type` `review`/`rebalance`, `last_old_session`, `status`
+`verified`/`rule`/`projected`, `is_active`) and `index_changes` (one row per constituent change:
+`snapshot_source_code`, `source_symbol`, `change` `add`/`remove`, `evidence_source`, `is_active`).
+In both, `valid_date` is the effective date, and `is_active = false` retires a moved, corrected or
+cancelled row. Approve them with the others.
+
 **Sources: declared, never enforced.** One install has one owner, and everything in the owner's
 base is readable by the owner: licences are the owner's responsibility, so the tools record them
 and never enforce them. A declaration is stored in the `sources` dataset (contract `sources`, one
@@ -131,8 +138,10 @@ Signatures, from the submodules `market.membership`, `market.returns`, `market.c
 `market.asof` (`asof`, `latest`, `sessions`) and `market.store`:
 
 ```python
-membership_intervals(snapshots, identifiers, *, index_code, as_of, staleness_days=45, precedence=())
-unresolved_members(snapshots, identifiers, *, index_code, as_of, staleness_days=45, precedence=())
+membership_intervals(snapshots, identifiers, *, index_code, as_of, staleness_days=45, precedence=(),
+                     calendar=None, changes=None)
+unresolved_members(snapshots, identifiers, *, index_code, as_of, staleness_days=45, precedence=(),
+                   calendar=None, changes=None)
 resolve_prices(prices, identifiers, *, as_of, precedence)
 resolve_actions(actions, identifiers, *, as_of, precedence)
 total_return(prices, actions, sessions, *, reinvest_at="ex_date_close")      # resolved inputs
@@ -145,10 +154,25 @@ load_market_inputs(store, *, as_of, identifiers_as_of=None)                 # ->
 
 `load_market_inputs` (`open_data_store.market.store`) reads each contract at its own major
 (`prices_v1`, ...), prices, actions, snapshots and the fetch log as-of and the identifiers latest,
-filters no row by source and drops `entity_id`/`batch_id`. `identifiers_as_of` (default now, UTC) pins the identifier read to
-reproduce a load. A dataset approved but not published yet, or not approved, gives an empty table
-with its contract schema. Only the latest vintage knowable at `as_of` is kept per key: call the
-recipes with the same `as_of` as the load.
+filters no row by source and drops `entity_id`/`batch_id`. `identifiers_as_of` (default now, UTC)
+pins the identifier read to reproduce a load. A dataset approved but not published yet, or not
+approved, gives an empty table with its contract schema. Only the latest vintage knowable at `as_of`
+is kept per key: call the recipes with the same `as_of` as the load. The index calendar and the
+index changes are read latest like the identifiers (`MarketInputs.calendar`,
+`MarketInputs.changes`), whatever their `known_at`.
+
+**Dated boundaries.** Pass `calendar=` and `changes=` to `membership_intervals` and
+`unresolved_members` to move an entry or exit off the snapshot date. For consecutive snapshots
+P < D, an instrument entering or leaving gets a boundary b, taken in this order: its confirmed
+change (`add` for an entry, `remove` for an exit) effective in (P, D]; else the latest active
+`review` of the calendar effective in (P, D]; else D. The exit is at min(b, P + `staleness_days`)
+and the entry at b. A stale transition (D - P > `staleness_days`) shifts nothing: it is exactly
+the strict rule (entry at D, exit at min(D, P + `staleness_days`)), so nothing is valid in the
+hole. With neither table (the default `None`) the strict rule applies: every change happens at
+the snapshot date D. `unresolved_members` does not shift entrants: `first_seen` stays the
+snapshot date; only exits follow the exit rule, and since an unresolved symbol has no change
+row, its boundary is the review, or else D. The full rules are in the docstring of
+`market.membership`.
 
 Recipe outputs name instruments by `instrument_id` only: `resolve_prices` and `resolve_actions`
 keep `source_code` (provenance) but no provider symbol (`source_symbol`, `spinoff_symbol`).
@@ -184,8 +208,8 @@ ref = write_batch(contract, table, landing_root=data_root / "landing",
 
 The writer validates the table against its contract and drops an atomic, idempotent batch in
 `landing/`. It never touches Postgres. A producer declares its own contracts through the
-`open_data_store.contracts` entry-point group; ten standard contracts ship with this library
-(`fundamentals`, `entity_observations`, `filing_statements`, `filings`, and the six market
+`open_data_store.contracts` entry-point group; twelve standard contracts ship with this library
+(`fundamentals`, `entity_observations`, `filing_statements`, `filings`, and the eight market
 contracts of "Market data").
 
 ## Operator

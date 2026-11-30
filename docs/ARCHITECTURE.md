@@ -92,9 +92,10 @@ instead of the latest per key, for a recipe that compares a value with the one i
 * Common rules (in `contracts/rules.py`): bitemporal columns, provenance (`source_code`,
   `source_doc_id`), natural key containing `valid_date` and `source_code` and never `known_at`,
   mandatory licence and owner, identifier schemes, reserved columns `entity_id` / `batch_id`.
-* Standard contracts ship with the library, ten in all (`fundamentals`, `entity_observations`,
-  `filing_statements`, `filings`, and the six market contracts `prices`, `corporate_actions`,
-  `vendor_total_return`, `index_snapshots`, `instrument_identifiers`, `fetch_log`); producers declare
+* Standard contracts ship with the library, twelve in all (`fundamentals`, `entity_observations`,
+  `filing_statements`, `filings`, and the eight market contracts `prices`, `corporate_actions`,
+  `vendor_total_return`, `index_snapshots`, `instrument_identifiers`, `fetch_log`, `index_calendar`,
+  `index_changes`); producers declare
   their own through the `open_data_store.contracts` entry-point group (the spec's working name was
   `myopenfund.datasets`).
 * `fundamentals` (3 is the major, 3.1.0 the current version) keeps facts as filed, keyed by tag:
@@ -142,9 +143,10 @@ instead of the latest per key, for a recipe that compares a value with the one i
   `OPEN_DATA_STORE_SINGLE_VALUED_SCHEMES` (comma-separated). Extending the identifier vocabulary
   itself changes the standard contracts' fingerprint; appending a scheme is a vocabulary MINOR
   (see `rules.py`), so it ships as a new minor of them.
-* **Market data** (prices, corporate actions, index snapshots, identifiers, fetch log) is six
-  standard contracts plus pure recipes over Arrow tables in `open_data_store.market`; the market
-  identifier schemes are a vocabulary of their own, so the shared one is untouched. See the "Market data" section of the README.
+* **Market data** (prices, corporate actions, index snapshots, identifiers, fetch log, index
+  calendar, index changes) is eight standard contracts plus pure recipes over Arrow tables in
+  `open_data_store.market`; the market identifier schemes are a vocabulary of their own, so the
+  shared one is untouched. See the "Market data" section of the README.
 * **Source declarations** (`sources` dataset, `sources.published_sources`). A source's licence
   terms are descriptive and stored in the `sources` standard contract (one row per code and
   vintage); no reader enforces them: `Store.read_asof` and `market.store.load_market_inputs`

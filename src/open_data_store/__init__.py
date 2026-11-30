@@ -1,3 +1,3 @@
 """open-data-store: bitemporal open-data store (contracts, writer, publisher, reader)."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
