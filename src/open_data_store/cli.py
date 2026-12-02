@@ -24,7 +24,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="approve a non-additive change within a major (rarely right)",
     )
-    sub.add_parser("publish")
+    pp = sub.add_parser("publish")
+    pp.add_argument(
+        "--tables",
+        nargs="+",
+        metavar="NAME",
+        help="publish only these landing tables (e.g. prices_v1); the others stay pending",
+    )
     a = p.parse_args(argv)
 
     if a.cmd == "contracts" and a.action == "list":
@@ -54,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from open_data_store.publisher import publish_pending
 
-    rep = publish_pending(cfg)
+    rep = publish_pending(cfg, tables=a.tables)
     print(rep.to_json())
     return rep.exit_code
 

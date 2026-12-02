@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-02)
+
+- `publish_pending(..., tables=None)` and `open-data-store publish --tables NAME ...` publish only
+  the named landing tables (contract table names with major, e.g. `prices_v1`); None keeps the
+  behaviour of publishing everything. Batches of the other tables are not touched and are counted
+  in the new `PublishReport.left_pending` (`{}` when `tables` is None; also in the JSON report).
+  A name that matches no contract's landing name is fatal before the store is opened.
+
 ## 0.4.0
 
 - New standard contracts `index_calendar` (index review and rebalance events) and `index_changes`

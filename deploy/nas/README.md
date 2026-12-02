@@ -31,7 +31,9 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    the codes already in the store, then land new market batches. From 0.4.0, also approve
    `index_calendar:1 index_changes:1` (space-separated, like the other approvals in
    `OPEN_DATA_STORE_APPROVE`) before their first batches land.
-4. To publish again, put new batches in `landing/` and start the stack again.
+4. To publish again, put new batches in `landing/` and start the stack again. The market-data
+   job publishes the market tables itself (`publish --tables`); this stack's `publish` still
+   publishes everything else left in `landing/`.
 
 Producers on the same machine write into `<OPEN_DATA_STORE_HOST_DIR>/landing`. Producers elsewhere
 write to a local landing and copy it with `push_landing.py SRC DEST` (for example to an SMB mount):

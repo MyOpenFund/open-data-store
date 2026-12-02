@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -74,6 +75,8 @@ class PublishReport:
     # infrastructure failures on one batch, and fact batches deferred behind a failed identity
     # batch (error text starting with "deferred:"); all of them stay in landing/ for a rerun
     errors: list[dict] = field(default_factory=list)
+    # batches per landing table not selected by `tables`; {} when every table was selected
+    left_pending: dict[str, int] = field(default_factory=dict)
     fatal: str | None = None
     finished_at: str | None = None
 
@@ -316,14 +319,36 @@ def _move(src: Path, root: Path, bucket: str, table: str, name: str, run_id: str
     return dest
 
 
-def _pending(landing: Path) -> list[Path]:
-    """Every candidate batch dir: landing/<table>/<name> outside _buckets and .tmp dirs."""
-    out = []
-    for table in sorted(landing.iterdir()) if landing.exists() else []:
-        if not table.is_dir() or table.name.startswith(("_", ".")):
-            continue
-        out += [p for p in sorted(table.iterdir()) if p.is_dir() and not p.name.startswith(".tmp-")]
+def _table_dirs(landing: Path) -> list[Path]:
+    """Landing table directories: landing/<table>, outside _buckets and dot dirs."""
+    if not landing.exists():
+        return []
+    return [
+        t for t in sorted(landing.iterdir()) if t.is_dir() and not t.name.startswith(("_", "."))
+    ]
+
+
+def _batch_dirs(table: Path) -> list[Path]:
+    return [p for p in sorted(table.iterdir()) if p.is_dir() and not p.name.startswith(".tmp-")]
+
+
+def _pending(landing: Path, tables: Collection[str] | None = None) -> list[Path]:
+    """Every candidate batch dir: landing/<table>/<name> outside _buckets and .tmp dirs.
+
+    `tables` (landing directory names) restricts the scan to those tables; None scans all."""
+    out: list[Path] = []
+    for table in _table_dirs(landing):
+        if tables is None or table.name in tables:
+            out += _batch_dirs(table)
     return out
+
+
+def _left_pending(landing: Path, tables: Collection[str] | None) -> dict[str, int]:
+    """Batches per landing table that `tables` leaves out (same rules as _pending)."""
+    if tables is None:
+        return {}
+    left = {t.name: len(_batch_dirs(t)) for t in _table_dirs(landing) if t.name not in tables}
+    return {name: n for name, n in left.items() if n}
 
 
 def _read_manifest(path: Path) -> dict | None:
@@ -358,7 +383,14 @@ def publish_pending(
     single_valued_schemes: tuple[str, ...] | None = None,
     contracts: dict[tuple[str, int], Contract] | None = None,
     now: datetime | None = None,
+    tables: Collection[str] | None = None,
 ) -> PublishReport:
+    """Publish the batches pending under landing/.
+
+    `tables` are landing directory names (contract table names with major, e.g. `prices_v1`);
+    None publishes every table. Batches of the other tables stay untouched and are counted in
+    `left_pending`. A name matching no contract's landing name is fatal before connecting.
+    """
     rep = PublishReport(run_id=run_id or uuid.uuid4().hex, started_at=datetime.now(UTC).isoformat())
     cfg.landing.mkdir(parents=True, exist_ok=True)
     lock = open(cfg.landing / LOCK, "w")  # noqa: SIM115 — held for the whole run
@@ -373,6 +405,12 @@ def publish_pending(
                 contracts = discover_contracts()
             for c in contracts.values():
                 validate_contract(c)
+            if tables is not None:
+                known = {c.table_name for c in contracts.values()}
+                unknown = sorted(set(tables) - known)
+                if unknown:
+                    rep.fatal = f"unknown table(s) in tables: {', '.join(unknown)}"
+                    return _finish(cfg, rep)
             con = connect(cfg, read_only=False)
         except Exception as exc:  # noqa: BLE001 — any failure here is fatal and must be reported
             rep.fatal = f"{type(exc).__name__}: {exc}"
@@ -388,8 +426,10 @@ def publish_pending(
                 if single_valued_schemes is None
                 else single_valued_schemes,
                 now,
+                tables,
             )
             run.all()
+            rep.left_pending = _left_pending(cfg.landing, tables)
         except Exception as exc:  # noqa: BLE001 — doctrine: a crash becomes a fatal run report
             rep.fatal = f"{type(exc).__name__}: {exc}"
         finally:
@@ -400,7 +440,10 @@ def publish_pending(
 
 
 class _Run:
-    def __init__(self, cfg, con, contracts, rep, resolving_schemes, single_valued_schemes, now):
+    def __init__(
+        self, cfg, con, contracts, rep, resolving_schemes, single_valued_schemes, now, tables=None
+    ):
+        self.tables = tables
         self.cfg, self.con, self.contracts, self.rep = cfg, con, contracts, rep
         self.resolving, self.single_valued, self.now = resolving_schemes, single_valued_schemes, now
         self.links = load_links(con)
@@ -415,7 +458,7 @@ class _Run:
 
     def all(self) -> None:
         batches = []
-        for path in _pending(self.cfg.landing):
+        for path in _pending(self.cfg.landing, self.tables):
             if not BATCH_ID_RE.fullmatch(path.name):
                 self.quarantine(path, None, ["bad_batch_dir_name"])
                 continue
