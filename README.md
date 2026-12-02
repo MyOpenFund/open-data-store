@@ -221,6 +221,7 @@ open-data-store contracts approve fundamentals 3 --by <name>        # reviewed s
 open-data-store contracts approve filing_statements 1 --by <name>   # likewise, for a store that publishes it
 open-data-store contracts approve filings 1 --by <name>             # likewise
 open-data-store publish                                             # exit 0 ok · 1 fatal · 3 degraded
+open-data-store publish --tables prices_v1 ...                      # only these landing tables
 ```
 
 `publish` audits every landed batch again (file checksum, contract, recomputed batch id),
@@ -229,7 +230,11 @@ quarantines failures in `landing/_quarantine/` with a `reason.json`, publishes t
 `reports/publisher/`. A batch that hits an infrastructure error (listed under `errors`, exit 1)
 stays in `landing/` for the next run, and so do the fact batches behind a failed identity batch,
 instead of being quarantined as `unknown_entity`. Those deferrals are `errors` entries too (no
-separate field): their `error` text starts with `deferred:`. Design, security model and gotchas: [docs/ARCHITECTURE.md](https://github.com/MyOpenFund/open-data-store/blob/main/docs/ARCHITECTURE.md).
+separate field): their `error` text starts with `deferred:`.
+`--tables NAME ...` (`publish_pending(cfg, tables=[...])`) publishes only the named landing tables, by
+contract table name with major (`prices_v1`); an unknown name is fatal. Batches of the other tables
+stay in `landing/` and are counted per table in `left_pending` of the report (`{}` without
+`--tables`). Design, security model and gotchas: [docs/ARCHITECTURE.md](https://github.com/MyOpenFund/open-data-store/blob/main/docs/ARCHITECTURE.md).
 
 Producers may re-emit full history: rows already published with the same values (compared
 exactly, so re-emit bit-identical floats) are skipped and counted (`skipped_rows` in the report,
