@@ -28,7 +28,14 @@ from open_data_store.contracts.base import Contract
 from open_data_store.contracts.registry import discover_contracts
 from open_data_store.contracts.rules import RESERVED, BatchInvalid, conform, validate_contract
 from open_data_store.contracts.standard.sources import SOURCES
-from open_data_store.lake import LAKE, connect, qualified, quote_ident, registered
+from open_data_store.lake import (
+    LAKE,
+    connect,
+    qualified,
+    quote_ident,
+    redact_secrets,
+    registered,
+)
 from open_data_store.publisher.entities import (
     EntityConflict,
     UnresolvableSubject,
@@ -668,6 +675,13 @@ def _nothing_to_roll_back(exc: duckdb.Error) -> bool:
 
 def _finish(cfg: StoreConfig, rep: PublishReport) -> PublishReport:
     rep.finished_at = datetime.now(UTC).isoformat()
+    # Defensive: error texts come from arbitrary exceptions; a catalogue password in one of them
+    # must reach neither the report file nor the CLI output, which prints this same report.
+    if rep.fatal:
+        rep.fatal = redact_secrets(rep.fatal)
+    for e in rep.errors:
+        if isinstance(e.get("error"), str):
+            e["error"] = redact_secrets(e["error"])
     out = cfg.data_root / "reports" / "publisher"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{rep.started_at[:19].replace(':', '')}-{rep.run_id}.json").write_text(rep.to_json())

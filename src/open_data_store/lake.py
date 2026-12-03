@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from urllib.parse import unquote
 
 import duckdb
 
@@ -55,6 +57,81 @@ def qualified(*parts: str) -> str:
     return ".".join(quote_ident(p) for p in parts)
 
 
+# libpq key/value `password=...` / `sslpassword=...`: a single-quoted value (backslash escapes),
+# else everything up to the next unescaped whitespace, quotes included (over-redacting is fine, a
+# partial leak is not). And the `postgres[ql]://user:password@host` URI form, user possibly empty,
+# up to the last `@` before whitespace; other URLs are left alone.
+_PASSWORD_KV = re.compile(
+    r"""(\b(?:ssl)?password\s*=\s*)('(?:[^'\\]|\\.)*'|(?:\\.|[^\s\\])+)""", re.IGNORECASE
+)
+_PASSWORD_URI = re.compile(r"(\bpostgres(?:ql)?://[^:/@\s\"']*:)\S*@", re.IGNORECASE)
+
+
+def redact_secrets(text: str) -> str:
+    """`text` with every catalogue password replaced by `***`. DuckDB echoes the whole ATTACH
+    string in its errors, so any error text that may reach a log or a report goes through it."""
+    return _PASSWORD_URI.sub(r"\1***@", _PASSWORD_KV.sub(r"\1***", text))
+
+
+# Second layer, where the catalogue string is known. libpq re-parses it and echoes fragments
+# ("could not translate host name ...", "invalid integer value ... for option port") that no
+# regex over the error text can recognise, so the secret values themselves are removed, together
+# with every fragment of them libpq may cut at a separator.
+_SECRET_KEY = re.compile(r"\b(?:ssl)?password\s*=\s*", re.IGNORECASE)
+_URI_START = re.compile(r"\bpostgres(?:ql)?://", re.IGNORECASE)
+_FRAGMENT_SPLIT = re.compile(r"""[@/:"'\\\s]+""")
+MIN_SECRET_LEN = 3  # a shorter secret or fragment cannot be removed without mangling the text
+
+
+def _kv_value(rest: str) -> str:
+    """The value at the start of `rest`, libpq style: single-quoted (to the end when
+    unterminated) or bare up to unescaped whitespace; backslash escapes kept as written."""
+    quoted = rest.startswith("'")
+    i = 1 if quoted else 0
+    while i < len(rest):
+        c = rest[i]
+        if c == "\\":
+            i += 2
+            continue
+        if (quoted and c == "'") or (not quoted and c.isspace()):
+            break
+        i += 1
+    return rest[1 if quoted else 0 : i]
+
+
+def _catalog_secrets(catalog: str) -> list[str] | None:
+    """Password values and URI userinfo found in `catalog`; None when it mentions a password
+    whose value cannot be extracted, or one too short to remove safely."""
+    secrets = [_kv_value(catalog[m.end() :]) for m in _SECRET_KEY.finditer(catalog)]
+    if "password" in catalog.lower() and not any(secrets):
+        return None
+    for m in _URI_START.finditer(catalog):
+        rest = re.split(r"\s", catalog[m.end() :], maxsplit=1)[0]
+        at = rest.rfind("@")
+        if at > 0:
+            secrets.append(rest[:at])
+    secrets += [unquote(x) for x in secrets if "%" in x]
+    secrets = [x for x in secrets if x]
+    if any(len(x) < MIN_SECRET_LEN for x in secrets):
+        return None
+    return secrets
+
+
+def redact_catalog(text: str, catalog: str) -> str | None:
+    """`text` without any secret of the catalogue string `catalog`, whole or in fragments, and
+    with the generic redaction of `redact_secrets`. None when the secrets cannot be identified
+    with confidence: the caller must then withhold the text."""
+    secrets = _catalog_secrets(catalog)
+    if secrets is None:
+        return None
+    parts = set(secrets)
+    for x in secrets:
+        parts.update(f for f in _FRAGMENT_SPLIT.split(x) if len(f) >= MIN_SECRET_LEN)
+    for x in sorted(parts, key=len, reverse=True):
+        text = text.replace(x, "***")
+    return redact_secrets(text)
+
+
 def connect(cfg: StoreConfig, *, read_only: bool) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute("INSTALL ducklake")
@@ -71,7 +148,22 @@ def connect(cfg: StoreConfig, *, read_only: bool) -> duckdb.DuckDBPyConnection:
         cfg.lake_data.mkdir(parents=True, exist_ok=True)
         opts.append(f"DATA_INLINING_ROW_LIMIT {int(cfg.data_inlining_row_limit)}")
     catalog = cfg.catalog.replace("'", "''")
-    con.execute(f"ATTACH 'ducklake:{catalog}' AS {LAKE} ({', '.join(opts)})")
+    failed: duckdb.Error | None = None
+    try:
+        con.execute(f"ATTACH 'ducklake:{catalog}' AS {LAKE} ({', '.join(opts)})")
+    except duckdb.Error as exc:
+        text = redact_catalog(str(exc), cfg.catalog)
+        if text is None:
+            text = (
+                f"catalogue attach failed ({type(exc).__name__}); "
+                "message withheld because it may contain credentials"
+            )
+        failed = type(exc)(text)
+    if failed is not None:
+        # Same exception type and text, password redacted. Raised outside the except block so the
+        # original error, which echoes the password, is neither its __cause__ nor its __context__.
+        con.close()
+        raise failed
     if not read_only:
         for ddl in REF_DDL:
             con.execute(ddl)

@@ -92,8 +92,8 @@ instead of the latest per key, for a recipe that compares a value with the one i
 * Common rules (in `contracts/rules.py`): bitemporal columns, provenance (`source_code`,
   `source_doc_id`), natural key containing `valid_date` and `source_code` and never `known_at`,
   mandatory licence and owner, identifier schemes, reserved columns `entity_id` / `batch_id`.
-* Standard contracts ship with the library, twelve in all (`fundamentals`, `entity_observations`,
-  `filing_statements`, `filings`, and the eight market contracts `prices`, `corporate_actions`,
+* Standard contracts ship with the library, thirteen in all (`fundamentals`, `entity_observations`,
+  `filing_statements`, `filings`, `sources`, and the eight market contracts `prices`, `corporate_actions`,
   `vendor_total_return`, `index_snapshots`, `instrument_identifiers`, `fetch_log`, `index_calendar`,
   `index_changes`); producers declare
   their own through the `open_data_store.contracts` entry-point group (the spec's working name was

@@ -209,8 +209,8 @@ ref = write_batch(contract, table, landing_root=data_root / "landing",
 
 The writer validates the table against its contract and drops an atomic, idempotent batch in
 `landing/`. It never touches Postgres. A producer declares its own contracts through the
-`open_data_store.contracts` entry-point group; twelve standard contracts ship with this library
-(`fundamentals`, `entity_observations`, `filing_statements`, `filings`, and the eight market
+`open_data_store.contracts` entry-point group; thirteen standard contracts ship with this library
+(`fundamentals`, `entity_observations`, `filing_statements`, `filings`, `sources`, and the eight market
 contracts of "Market data").
 
 ## Operator
