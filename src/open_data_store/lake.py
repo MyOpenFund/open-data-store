@@ -56,10 +56,14 @@ def qualified(*parts: str) -> str:
     return ".".join(quote_ident(p) for p in parts)
 
 
-# libpq key/value `password=...` (bare, or single-quoted with backslash escapes) and the
-# `scheme://user:password@host` URI form.
-_PASSWORD_KV = re.compile(r"""(\bpassword\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s"']+)""", re.IGNORECASE)
-_PASSWORD_URI = re.compile(r"(://[^:/@\s\"']+:)[^@\s\"']+@")
+# libpq key/value `password=...` / `sslpassword=...`: a single-quoted value (backslash escapes),
+# else everything up to the next unescaped whitespace, quotes included (over-redacting is fine, a
+# partial leak is not). And the `postgres[ql]://user:password@host` URI form, user possibly empty,
+# up to the last `@` before whitespace; other URLs are left alone.
+_PASSWORD_KV = re.compile(
+    r"""(\b(?:ssl)?password\s*=\s*)('(?:[^'\\]|\\.)*'|(?:\\.|[^\s\\])+)""", re.IGNORECASE
+)
+_PASSWORD_URI = re.compile(r"(\bpostgres(?:ql)?://[^:/@\s\"']*:)\S*@", re.IGNORECASE)
 
 
 def redact_secrets(text: str) -> str:

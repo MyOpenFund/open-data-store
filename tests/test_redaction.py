@@ -68,10 +68,21 @@ def test_publish_report_and_cli_output_do_not_carry_the_password(unreachable, mo
         f"host=h password='{SECRET} with space' user=u",
         f'at "dbname=x password={SECRET}": refused',
         f"postgresql://u:{SECRET}@h:5432/db",
+        f"postgresql://:{SECRET}@h/db",  # empty user
+        'at "host=h password=S3C"RETPW": refused',  # bare value holding a double quote
+        "host=h password=S3C\\'RETPW user=u",  # bare value holding an escaped quote
+        f"host=h sslpassword={SECRET} user=u",
+        f"host=h password='{SECRET}",  # unterminated quote
     ],
 )
 def test_redact_secrets(text):
-    assert SECRET not in redact_secrets(text)
+    out = redact_secrets(text)
+    assert SECRET not in out and "RETPW" not in out
+
+
+def test_redact_secrets_leaves_ordinary_urls_alone():
+    url = "http://127.0.0.1:9000/bucket/file@v1"
+    assert redact_secrets(url) == url
 
 
 def test_redact_secrets_leaves_other_text_alone():
