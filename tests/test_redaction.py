@@ -1,0 +1,92 @@
+"""The catalogue password never reaches an error, a run report or the CLI output."""
+
+import json
+
+import duckdb
+import pytest
+
+from open_data_store.cli import main
+from open_data_store.config import StoreConfig
+from open_data_store.lake import connect, redact_secrets
+from open_data_store.publisher import publish_pending
+from open_data_store.reader import Store
+
+SECRET = "S3CRETPW"
+
+
+@pytest.fixture
+def unreachable(tmp_path):
+    # port 1 on localhost: nothing listens, the attach fails at once
+    catalog = (
+        f"postgres:dbname=lake host=127.0.0.1 port=1 user=u password={SECRET} connect_timeout=2"
+    )
+    return StoreConfig(data_root=tmp_path / "store", catalog=catalog)
+
+
+def _chain(exc: BaseException) -> str:
+    out, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        out.append(f"{type(exc).__name__}: {exc}")
+        exc = exc.__cause__ or exc.__context__
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_connect_error_does_not_carry_the_password(unreachable, read_only):
+    with pytest.raises(duckdb.Error) as ei:
+        connect(unreachable, read_only=read_only)
+    text = _chain(ei.value)
+    assert SECRET not in text
+    assert "password=***" in text and "127.0.0.1" in text  # still a useful message
+
+
+def test_store_open_error_does_not_carry_the_password(unreachable):
+    with pytest.raises(duckdb.Error) as ei:
+        Store(unreachable)
+    assert SECRET not in _chain(ei.value)
+
+
+def test_publish_report_and_cli_output_do_not_carry_the_password(unreachable, monkeypatch, capsys):
+    rep = publish_pending(unreachable)
+    assert rep.fatal and SECRET not in rep.fatal
+    for f in (unreachable.data_root / "reports" / "publisher").glob("*.json"):
+        assert SECRET not in f.read_text()
+    monkeypatch.setenv("OPEN_DATA_STORE_DATA_ROOT", str(unreachable.data_root))
+    monkeypatch.setenv("OPEN_DATA_STORE_CATALOG", unreachable.catalog)
+    assert main(["publish"]) != 0
+    out = capsys.readouterr()
+    assert SECRET not in out.out and SECRET not in out.err
+    assert json.loads(out.out)["fatal"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"host=h password={SECRET} user=u",
+        f"host=h PASSWORD = {SECRET}",
+        f"host=h password='{SECRET} with space' user=u",
+        f'at "dbname=x password={SECRET}": refused',
+        f"postgresql://u:{SECRET}@h:5432/db",
+    ],
+)
+def test_redact_secrets(text):
+    assert SECRET not in redact_secrets(text)
+
+
+def test_redact_secrets_leaves_other_text_alone():
+    assert redact_secrets("host=h user=u dbname=x") == "host=h user=u dbname=x"
+
+
+def test_report_fatal_is_redacted_on_write(cfg, monkeypatch):
+    """Defensive: whatever raised, a password in the fatal text never reaches the report file."""
+    import open_data_store.publisher.publish as publish
+
+    def boom(*a, **k):
+        raise RuntimeError(f"failed at host=h password={SECRET}")
+
+    monkeypatch.setattr(publish, "connect", boom)
+    rep = publish_pending(cfg)
+    assert rep.fatal and SECRET not in rep.fatal
+    for f in (cfg.data_root / "reports" / "publisher").glob("*.json"):
+        assert SECRET not in f.read_text()

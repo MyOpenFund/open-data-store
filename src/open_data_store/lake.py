@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -55,6 +56,18 @@ def qualified(*parts: str) -> str:
     return ".".join(quote_ident(p) for p in parts)
 
 
+# libpq key/value `password=...` (bare, or single-quoted with backslash escapes) and the
+# `scheme://user:password@host` URI form.
+_PASSWORD_KV = re.compile(r"""(\bpassword\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s"']+)""", re.IGNORECASE)
+_PASSWORD_URI = re.compile(r"(://[^:/@\s\"']+:)[^@\s\"']+@")
+
+
+def redact_secrets(text: str) -> str:
+    """`text` with every catalogue password replaced by `***`. DuckDB echoes the whole ATTACH
+    string in its errors, so any error text that may reach a log or a report goes through it."""
+    return _PASSWORD_URI.sub(r"\1***@", _PASSWORD_KV.sub(r"\1***", text))
+
+
 def connect(cfg: StoreConfig, *, read_only: bool) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute("INSTALL ducklake")
@@ -71,7 +84,16 @@ def connect(cfg: StoreConfig, *, read_only: bool) -> duckdb.DuckDBPyConnection:
         cfg.lake_data.mkdir(parents=True, exist_ok=True)
         opts.append(f"DATA_INLINING_ROW_LIMIT {int(cfg.data_inlining_row_limit)}")
     catalog = cfg.catalog.replace("'", "''")
-    con.execute(f"ATTACH 'ducklake:{catalog}' AS {LAKE} ({', '.join(opts)})")
+    failed: duckdb.Error | None = None
+    try:
+        con.execute(f"ATTACH 'ducklake:{catalog}' AS {LAKE} ({', '.join(opts)})")
+    except duckdb.Error as exc:
+        failed = type(exc)(redact_secrets(str(exc)))
+    if failed is not None:
+        # Same exception type and text, password redacted. Raised outside the except block so the
+        # original error, which echoes the password, is neither its __cause__ nor its __context__.
+        con.close()
+        raise failed
     if not read_only:
         for ddl in REF_DDL:
             con.execute(ddl)
