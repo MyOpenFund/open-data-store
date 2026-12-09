@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from urllib.parse import unquote
@@ -58,11 +59,14 @@ def qualified(*parts: str) -> str:
 
 
 # libpq key/value `password=...` / `sslpassword=...`: a single-quoted value (backslash escapes),
-# else everything up to the next unescaped whitespace, quotes included (over-redacting is fine, a
-# partial leak is not). And the `postgres[ql]://user:password@host` URI form, user possibly empty,
+# else everything up to the next unescaped libpq whitespace (space, \t, \n, \r, \f, \v only: an
+# NBSP or U+3000 does not end a libpq value), quotes included (over-redacting is fine, a partial
+# leak is not). And the `postgres[ql]://user:password@host` URI form, user possibly empty,
 # up to the last `@` before whitespace; other URLs are left alone.
 _PASSWORD_KV = re.compile(
-    r"""(\b(?:ssl)?password\s*=\s*)('(?:[^'\\]|\\.)*'|(?:\\.|[^\s\\])+)""", re.IGNORECASE
+    r"(\b(?:ssl)?password[ \t\n\r\f\v]*=[ \t\n\r\f\v]*)"
+    r"""('(?:[^'\\]|\\.)*'|(?:\\.|[^ \t\n\r\f\v\\])+)""",
+    re.IGNORECASE,
 )
 _PASSWORD_URI = re.compile(r"(\bpostgres(?:ql)?://[^:/@\s\"']*:)\S*@", re.IGNORECASE)
 
@@ -83,9 +87,27 @@ _FRAGMENT_SPLIT = re.compile(r"""[@/:"'\\\s]+""")
 MIN_SECRET_LEN = 3  # a shorter secret or fragment cannot be removed without mangling the text
 
 
+_LIBPQ_SPACE = " \t\n\r\f\v"  # isspace() in libpq's C locale; Python's str.isspace() is wider
+# libpq connection keywords (PostgreSQL 16, PQconninfoOptions; case-sensitive). An unknown one
+# fails the parse and libpq echoes it ("invalid connection option "word"").
+_LIBPQ_KEYWORDS = (
+    "application_name channel_binding client_encoding connect_timeout dbname "
+    "fallback_application_name gssdelegation gssencmode gsslib host hostaddr keepalives "
+    "keepalives_count keepalives_idle keepalives_interval krbsrvname load_balance_hosts options "
+    "passfile password port replication require_auth requirepeer service ssl_max_protocol_version "
+    "ssl_min_protocol_version sslcert sslcertmode sslcompression sslcrl sslcrldir sslkey sslmode "
+    "sslpassword sslrootcert sslsni target_session_attrs tcp_user_timeout user"
+).split()
+
+
+def _foreign_char(c: str) -> bool:
+    """Whitespace or a control/format character that libpq does not treat as whitespace."""
+    return c not in _LIBPQ_SPACE and (c.isspace() or unicodedata.category(c) in ("Cc", "Cf"))
+
+
 def _kv_value(rest: str) -> str:
     """The value at the start of `rest`, libpq style: single-quoted (to the end when
-    unterminated) or bare up to unescaped whitespace; backslash escapes kept as written."""
+    unterminated) or bare up to unescaped libpq whitespace; backslash escapes kept as written."""
     quoted = rest.startswith("'")
     i = 1 if quoted else 0
     while i < len(rest):
@@ -93,27 +115,36 @@ def _kv_value(rest: str) -> str:
         if c == "\\":
             i += 2
             continue
-        if (quoted and c == "'") or (not quoted and c.isspace()):
+        if (quoted and c == "'") or (not quoted and c in _LIBPQ_SPACE):
             break
         i += 1
     return rest[1 if quoted else 0 : i]
 
 
-# What may follow a key/value password value: nothing, or whitespace-separated `key=value`
-# options (value single-quoted or bare). Anything else (`password=ab cd`, a tab, the SQL-doubled
-# quote of `password='ab''cd'`) means libpq may end the value elsewhere than _kv_value does and
-# echo the rest ("missing "=" after "cd""), so the value is not known with confidence.
+# What may follow a key/value password value: nothing, or libpq-whitespace-separated options
+# `keyword=value` with a known libpq keyword (value single-quoted or bare). Anything else
+# (`password=ab cd`, a tab, the SQL-doubled quote of `password='ab''cd'`, an unknown keyword
+# `password=ab word=cd`) means libpq may end the value elsewhere than _kv_value does, or reject
+# the next token, and echo it ("missing "=" after "cd"", "invalid connection option "word""), so
+# the message is withheld. Known residual, accepted: a known option with a bad value
+# (`port=abc`, `sslmode=xyz`) passes this check and libpq echoes that value; it is not part of
+# the password.
 _KV_TAIL = re.compile(
-    r"""(?:\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:'(?:[^'\\]|\\.)*'|(?:\\.|[^\s\\])+))*\s*\Z"""
+    r"(?:[ \t\n\r\f\v]+(?:"
+    + "|".join(_LIBPQ_KEYWORDS)
+    + r""")[ \t\n\r\f\v]*=[ \t\n\r\f\v]*(?:'(?:[^'\\]|\\.)*'|(?:\\.|[^ \t\n\r\f\v\\])+))*"""
+    + r"[ \t\n\r\f\v]*\Z"
 )
 
 
 def _catalog_secrets(catalog: str) -> list[str] | None:
     """Password values and URI userinfo found in `catalog`; None when it mentions a password
-    whose value cannot be extracted, whose end is uncertain (see _KV_TAIL), or one too short to
-    remove safely."""
+    whose value cannot be extracted, whose end is uncertain (see _KV_TAIL; any whitespace or
+    control character libpq does not split on), or one too short to remove safely."""
     secrets = []
     for m in _SECRET_KEY.finditer(catalog):
+        if any(_foreign_char(c) for c in catalog[m.start() :]):
+            return None
         rest = catalog[m.end() :]
         value = _kv_value(rest)
         end = len(value) + (2 if rest.startswith("'") else 0)

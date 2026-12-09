@@ -207,3 +207,38 @@ def test_cli_approve_redacts_an_error_after_attach(cfg, monkeypatch, capsys):
     out = capsys.readouterr()
     assert SECRET not in out.out and SECRET not in out.err
     assert out.err.startswith("error: ") and "password=***" in out.err
+
+
+# libpq rejects an unknown option and echoes it ("invalid connection option "word""), and only
+# space, \t, \n, \r, \f and \v separate its tokens; Python's whitespace is wider (NBSP, \x1f,
+# \x85, U+2028, U+3000). Either way libpq may echo what follows the password: withhold.
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc word=SECRETpw9",  # unknown key
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\rk=SECRETpw9",  # \r, unknown key
+        'dbname=x host=127.0.0.1 port=1 user=u password="Zq7abc k=SECRETpw9"',  # double quotes
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\xa0x=SECRETpw9",  # NBSP
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x1fx=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x85x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc　x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc　user=SECRETpw9",  # known key
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x01SECRETpw9",  # control char
+        "dbname=x host=127.0.0.1 port=1 user=u password='Zq7abc\xa0SECRETpw9'",  # in a quote
+    ],
+)
+def test_connect_withholds_on_unknown_options_and_foreign_whitespace(tmp_path, catalog):
+    cfg = StoreConfig(data_root=tmp_path / "store", catalog=f"postgres:{catalog}")
+    assert redact_catalog("anything", cfg.catalog) is None
+    with pytest.raises(duckdb.Error) as ei:
+        connect(cfg, read_only=True)
+    text = _chain(ei.value)
+    assert "message withheld" in text
+    assert "SECRETpw9" not in text and "Zq7abc" not in text
+
+
+@pytest.mark.parametrize("sep", ["\xa0", "\x1f", "\x85", " ", "　"])
+def test_redact_secrets_does_not_stop_at_foreign_whitespace(sep):
+    out = redact_secrets(f"at host=h password=Zq7abc{sep}x=SECRETpw9 refused")
+    assert "SECRETpw9" not in out and "Zq7abc" not in out
