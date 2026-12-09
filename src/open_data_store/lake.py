@@ -99,10 +99,27 @@ def _kv_value(rest: str) -> str:
     return rest[1 if quoted else 0 : i]
 
 
+# What may follow a key/value password value: nothing, or whitespace-separated `key=value`
+# options (value single-quoted or bare). Anything else (`password=ab cd`, a tab, the SQL-doubled
+# quote of `password='ab''cd'`) means libpq may end the value elsewhere than _kv_value does and
+# echo the rest ("missing "=" after "cd""), so the value is not known with confidence.
+_KV_TAIL = re.compile(
+    r"""(?:\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:'(?:[^'\\]|\\.)*'|(?:\\.|[^\s\\])+))*\s*\Z"""
+)
+
+
 def _catalog_secrets(catalog: str) -> list[str] | None:
     """Password values and URI userinfo found in `catalog`; None when it mentions a password
-    whose value cannot be extracted, or one too short to remove safely."""
-    secrets = [_kv_value(catalog[m.end() :]) for m in _SECRET_KEY.finditer(catalog)]
+    whose value cannot be extracted, whose end is uncertain (see _KV_TAIL), or one too short to
+    remove safely."""
+    secrets = []
+    for m in _SECRET_KEY.finditer(catalog):
+        rest = catalog[m.end() :]
+        value = _kv_value(rest)
+        end = len(value) + (2 if rest.startswith("'") else 0)
+        if not _KV_TAIL.match(rest, min(end, len(rest))):
+            return None
+        secrets.append(value)
     if "password" in catalog.lower() and not any(secrets):
         return None
     for m in _URI_START.finditer(catalog):
