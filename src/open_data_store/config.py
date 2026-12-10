@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ENV_DATA_ROOT = "OPEN_DATA_STORE_DATA_ROOT"
@@ -36,7 +36,8 @@ class StoreConfig:
     """
 
     data_root: Path
-    catalog: str
+    # Out of repr: a Postgres catalogue string may hold the password.
+    catalog: str = field(repr=False)
     data_inlining_row_limit: int = 0
     known_at_future_tolerance_s: int = 300
     resolving_schemes: tuple[str, ...] = DEFAULT_RESOLVING_SCHEMES

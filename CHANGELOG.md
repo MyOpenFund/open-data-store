@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Catalogue password redaction. Errors from attaching the DuckLake catalogue (and the publisher's
+  run report and CLI output) carry the catalogue string with its password replaced by `***`,
+  including fragments libpq echoes. When the password's end in a key/value catalogue string is
+  uncertain (an unquoted space or tab inside it, an SQL-doubled quote `''`, a following option
+  that is not a libpq connection keyword, whitespace or control characters libpq does not split
+  on such as NBSP, or anything else not followed by `keyword=value` options), the whole message
+  is withheld instead.
+- `repr(StoreConfig)` no longer shows `catalog`.
+- `open-data-store contracts approve` reports a DuckDB error after the attach as a redacted
+  `error: ...` line with exit code 1 instead of a traceback.
+
 ## 0.4.1 (2026-12-02)
 
 - `publish_pending(..., tables=None)` and `open-data-store publish --tables NAME ...` publish only

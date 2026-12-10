@@ -49,12 +49,23 @@ def main(argv: list[str] | None = None) -> int:
         if ct is None:
             print(f"error: unknown contract {a.name}_v{a.major}", file=sys.stderr)
             return 1
+        import duckdb
+
+        from open_data_store.lake import redact_catalog
         from open_data_store.publisher import ApprovalRefused
 
         try:
             state = approve_contract(cfg, ct, a.by, force=a.force)
         except ApprovalRefused as exc:
             print(f"error: {exc}", file=sys.stderr)
+            return 1
+        except duckdb.Error as exc:
+            # Statements after the attach (the ref DDL, the approval itself) are outside connect's
+            # redaction and may echo the catalogue string: redact, or withhold when unsure.
+            text = redact_catalog(str(exc), cfg.catalog)
+            if text is None:
+                text = f"{type(exc).__name__}; message withheld because it may contain credentials"
+            print(f"error: {text}", file=sys.stderr)
             return 1
         print(f"{state} {a.name}_v{a.major} {ct.version} {ct.fingerprint()[:12]}")
         return 0

@@ -151,3 +151,94 @@ def test_connect_withholds_the_message_when_unsure(tmp_path):
     with pytest.raises(duckdb.Error) as ei:
         connect(cfg, read_only=True)
     assert "message withheld" in str(ei.value) and "password=ab" not in _chain(ei.value)
+
+
+# libpq echoes the token after a password value it could not end where we did ("missing "="
+# after "<tail>""). When what follows the value is not a run of key=value options, the value's
+# end is uncertain, so the message is withheld rather than redacted.
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7 SECRETpw9",  # space
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7\tSECRETpw9",  # tab
+        "dbname=x host=127.0.0.1 port=1 user=u password='Zq7''SECRETpw9'",  # SQL-doubled quote
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7 SECRETpw9 connect_timeout=2",
+    ],
+)
+def test_connect_withholds_when_the_password_tail_is_not_options(tmp_path, catalog):
+    cfg = StoreConfig(data_root=tmp_path / "store", catalog=f"postgres:{catalog}")
+    assert redact_catalog("anything", cfg.catalog) is None
+    with pytest.raises(duckdb.Error) as ei:
+        connect(cfg, read_only=True)
+    text = _chain(ei.value)
+    assert "message withheld" in text
+    assert "SECRETpw9" not in text and "Zq7" not in text
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        f"postgres:host=h user=u password={SECRET} port=1 connect_timeout=2",
+        f"postgres:host=h user=u password='{SECRET} x' dbname='a b'",
+        f"postgres:host=h password = {SECRET}\tuser=u",
+        f"postgres:host=h user=u password={SECRET}",
+    ],
+)
+def test_redact_catalog_keeps_a_message_when_options_follow(catalog):
+    out = redact_catalog(f"error at {catalog}", catalog)
+    assert out is not None and SECRET not in out
+
+
+def test_store_config_repr_hides_the_catalogue(tmp_path):
+    cfg = StoreConfig(data_root=tmp_path, catalog=f"postgres:host=h password={SECRET} user=u")
+    assert SECRET not in repr(cfg) and SECRET not in str(cfg)
+    assert "data_root" in repr(cfg)
+
+
+def test_cli_approve_redacts_an_error_after_attach(cfg, monkeypatch, capsys):
+    """A statement failing after the attach (the ref DDL) echoes text that may hold the password:
+    the CLI prints it redacted and exits 1, no traceback."""
+    import open_data_store.lake as lake
+
+    monkeypatch.setattr(lake, "REF_DDL", (f"SELECT 'password={SECRET}'::INTEGER",))
+    monkeypatch.setenv("OPEN_DATA_STORE_DATA_ROOT", str(cfg.data_root))
+    monkeypatch.setenv("OPEN_DATA_STORE_CATALOG", cfg.catalog)
+    assert main(["contracts", "approve", "entity_observations", "1", "--by", "r"]) == 1
+    out = capsys.readouterr()
+    assert SECRET not in out.out and SECRET not in out.err
+    assert out.err.startswith("error: ") and "password=***" in out.err
+
+
+# libpq rejects an unknown option and echoes it ("invalid connection option "word""), and only
+# space, \t, \n, \r, \f and \v separate its tokens; Python's whitespace is wider (NBSP, \x1f,
+# \x85, U+2028, U+3000). Either way libpq may echo what follows the password: withhold.
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc word=SECRETpw9",  # unknown key
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\rk=SECRETpw9",  # \r, unknown key
+        'dbname=x host=127.0.0.1 port=1 user=u password="Zq7abc k=SECRETpw9"',  # double quotes
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\xa0x=SECRETpw9",  # NBSP
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x1fx=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x85x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc　x=SECRETpw9",
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc　user=SECRETpw9",  # known key
+        "dbname=x host=127.0.0.1 port=1 user=u password=Zq7abc\x01SECRETpw9",  # control char
+        "dbname=x host=127.0.0.1 port=1 user=u password='Zq7abc\xa0SECRETpw9'",  # in a quote
+    ],
+)
+def test_connect_withholds_on_unknown_options_and_foreign_whitespace(tmp_path, catalog):
+    cfg = StoreConfig(data_root=tmp_path / "store", catalog=f"postgres:{catalog}")
+    assert redact_catalog("anything", cfg.catalog) is None
+    with pytest.raises(duckdb.Error) as ei:
+        connect(cfg, read_only=True)
+    text = _chain(ei.value)
+    assert "message withheld" in text
+    assert "SECRETpw9" not in text and "Zq7abc" not in text
+
+
+@pytest.mark.parametrize("sep", ["\xa0", "\x1f", "\x85", " ", "　"])
+def test_redact_secrets_does_not_stop_at_foreign_whitespace(sep):
+    out = redact_secrets(f"at host=h password=Zq7abc{sep}x=SECRETpw9 refused")
+    assert "SECRETpw9" not in out and "Zq7abc" not in out
