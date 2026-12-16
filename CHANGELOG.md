@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `load_market_inputs` reads a store published under an earlier MINOR of a market contract:
+  nullable columns the library's contract appended since are filled with nulls (they raised
+  `KeyError`); a missing required column raises a `ValueError` naming the table and column.
 - Catalogue password redaction. Errors from attaching the DuckLake catalogue (and the publisher's
   run report and CLI output) carry the catalogue string with its password replaced by `***`,
   including fragments libpq echoes. When the password's end in a key/value catalogue string is
