@@ -5,7 +5,8 @@ calendar and index changes are read latest, by design. Each contract is read at 
 (``<name>_v<major>``). No row is filtered by source: choosing a source is the recipes'
 ``source=`` / ``precedence=``. A dataset that is not
 published on the store yields an empty table with its contract schema, so the binding works on a
-store that holds only part of the market data.
+store that holds only part of the market data. A store published under an earlier MINOR of a
+contract reads with the columns appended since filled with nulls.
 """
 
 from __future__ import annotations
@@ -57,6 +58,17 @@ def _read(
         return contract.schema.empty_table()
     table = store.read_asof(dataset, as_of)
     table = table.drop_columns([c for c in _PUBLISHER_COLUMNS if c in table.column_names])
+    # a store published under an earlier MINOR lacks the nullable columns appended since: null-fill
+    for col in contract.columns:
+        if col.name not in table.column_names:
+            if not col.nullable:
+                raise ValueError(
+                    f"{dataset}: required column {col.name!r} of contract {contract.name} "
+                    f"{contract.version} is missing from the published table"
+                )
+            table = table.append_column(
+                pa.field(col.name, col.type, nullable=True), pa.nulls(table.num_rows, col.type)
+            )
     return table.select(contract.schema.names).cast(contract.schema)
 
 

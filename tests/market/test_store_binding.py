@@ -318,3 +318,32 @@ def test_missing_datasets_give_empty_tables(store):
     assert got.calendar.schema.equals(INDEX_CALENDAR.schema)
     assert got.changes.num_rows == 0
     assert got.changes.schema.equals(INDEX_CHANGES.schema)
+
+
+def _prices_with_appended_column(nullable):
+    import pyarrow as pa
+
+    from open_data_store.contracts.base import Column
+
+    return dataclasses.replace(
+        PRICES,
+        version="1.1.0",
+        columns=(*PRICES.columns, Column("volume_exact", pa.int64(), nullable=nullable)),
+    )
+
+
+def test_store_published_under_a_previous_minor_loads_with_null_new_columns(store, monkeypatch):
+    newer = _prices_with_appended_column(nullable=True)
+    monkeypatch.setattr("open_data_store.market.store.PRICES", newer)
+    got = load_market_inputs(store, as_of=LATE)
+    assert got.prices.num_rows == 2
+    assert got.prices.schema.equals(newer.schema)
+    assert got.prices.column("volume_exact").to_pylist() == [None, None]
+
+
+def test_missing_required_contract_column_is_a_clear_error(store, monkeypatch):
+    monkeypatch.setattr(
+        "open_data_store.market.store.PRICES", _prices_with_appended_column(nullable=False)
+    )
+    with pytest.raises(ValueError, match="prices_v1.*volume_exact"):
+        load_market_inputs(store, as_of=LATE)
