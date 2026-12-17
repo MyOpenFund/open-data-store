@@ -35,8 +35,9 @@ jobs:
   stack:
     runs-on: ubuntu-latest
     env:
-      # The psql client below: postgres:16 from the AWS public mirror (same digest as
-      # Docker Hub), not anonymous Docker Hub.
+      # The stack's Postgres (OPEN_DATA_STORE_PG_IMAGE) and the psql client below:
+      # postgres:16 from the AWS public mirror (same digest as Docker Hub), not
+      # anonymous Docker Hub.
       PG_IMAGE: public.ecr.aws/docker/library/postgres:16
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +56,7 @@ jobs:
           OPEN_DATA_STORE_READER_PASSWORD=ci-reader
           OPEN_DATA_STORE_APPROVE=
           OPEN_DATA_STORE_APPROVED_BY=
+          OPEN_DATA_STORE_PG_IMAGE=$PG_IMAGE
           EOF
           dc="docker compose -f deploy/nas/compose.yaml --env-file $RUNNER_TEMP/stack/.env"
           $dc up -d --wait catalog
