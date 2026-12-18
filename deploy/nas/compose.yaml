@@ -6,10 +6,11 @@
 #   backup   pg_dump of the catalogue into <host dir>/backups/ (publish never runs without it)
 #   publish  optional contract approvals (OPEN_DATA_STORE_APPROVE), then `open-data-store publish`
 # Starting the stack runs init, install, backup and publish once each; start it again to publish
-# again.
+# again. OPEN_DATA_STORE_PG_IMAGE (optional, default postgres:16 from Docker Hub) picks the image
+# of catalog, init and backup, e.g. a mirror with the same digest (CI uses the AWS public one).
 services:
   catalog:
-    image: postgres:16
+    image: ${OPEN_DATA_STORE_PG_IMAGE:-postgres:16}
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${OPEN_DATA_STORE_ADMIN_PASSWORD:?set}
@@ -27,7 +28,7 @@ services:
       retries: 20
 
   init:
-    image: postgres:16
+    image: ${OPEN_DATA_STORE_PG_IMAGE:-postgres:16}
     restart: "no"
     depends_on:
       catalog:
@@ -83,7 +84,7 @@ services:
         /opt/venv/bin/open-data-store contracts list
 
   backup:
-    image: postgres:16
+    image: ${OPEN_DATA_STORE_PG_IMAGE:-postgres:16}
     restart: "no"
     depends_on:
       init:

@@ -11,7 +11,10 @@ jobs:
         python: ["3.11", "3.12", "3.13"]
     services:
       postgres:
-        image: postgres:16
+        # postgres:16 from the AWS public mirror of the Docker Official Images (same
+        # digest): anonymous Docker Hub pulls from runners are refused or rate-limited
+        # at times.
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust  # throwaway CI container, no password needed
         ports: ["5432:5432"]
@@ -31,6 +34,11 @@ jobs:
 
   stack:
     runs-on: ubuntu-latest
+    env:
+      # The stack's Postgres (OPEN_DATA_STORE_PG_IMAGE) and the psql client below:
+      # postgres:16 from the AWS public mirror (same digest as Docker Hub), not
+      # anonymous Docker Hub.
+      PG_IMAGE: public.ecr.aws/docker/library/postgres:16
     steps:
       - uses: actions/checkout@v7
       - name: the stack starts from nothing, creates its roles and dumps its catalogue
@@ -48,13 +56,14 @@ jobs:
           OPEN_DATA_STORE_READER_PASSWORD=ci-reader
           OPEN_DATA_STORE_APPROVE=
           OPEN_DATA_STORE_APPROVED_BY=
+          OPEN_DATA_STORE_PG_IMAGE=$PG_IMAGE
           EOF
           dc="docker compose -f deploy/nas/compose.yaml --env-file $RUNNER_TEMP/stack/.env"
           $dc up -d --wait catalog
           $dc run --rm backup
           $dc run --rm init
           test -s "$(ls "$RUNNER_TEMP"/stack/data/backups/lake_catalog-*.dump | head -n 1)"
-          docker run --rm --network host -e PGPASSWORD=ci-reader postgres:16 \
+          docker run --rm --network host -e PGPASSWORD=ci-reader "$PG_IMAGE" \
             psql -h 127.0.0.1 -p 5433 -U lake_reader -d lake_catalog -Atc "SELECT 1"
           $dc down -v
       - name: a dump restores into a fresh stack, readable by lake_reader (stack migration path)
@@ -64,7 +73,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rst/data"
           sed "s#$RUNNER_TEMP/stack/data#$RUNNER_TEMP/rst/data#" "$RUNNER_TEMP/stack/.env" > "$RUNNER_TEMP/rst/.env"
           dc="docker compose -f deploy/nas/compose.yaml --env-file $RUNNER_TEMP/rst/.env"
-          pub() { docker run --rm --network host -e PGPASSWORD=ci-publisher postgres:16 \
+          pub() { docker run --rm --network host -e PGPASSWORD=ci-publisher "$PG_IMAGE" \
             psql -h 127.0.0.1 -p 5433 -U lake_publisher -d lake_catalog -v ON_ERROR_STOP=1 -Atc "$1"; }
           $dc up -d --wait catalog
           $dc run --rm init
@@ -75,7 +84,7 @@ jobs:
           $dc up -d --wait catalog
           $dc run --rm init
           $dc run --rm backup sh -c "pg_restore --exit-on-error -d \"\$PGDATABASE\" /data/backups/$dump"
-          test "$(docker run --rm --network host -e PGPASSWORD=ci-reader postgres:16 \
+          test "$(docker run --rm --network host -e PGPASSWORD=ci-reader "$PG_IMAGE" \
             psql -h 127.0.0.1 -p 5433 -U lake_reader -d lake_catalog -Atc \
             "SELECT count(*) FROM ducklake_probe")" = 3
           $dc down -v
