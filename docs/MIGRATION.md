@@ -95,6 +95,11 @@ batch (`auto-minor` in the run report); batches written by an older producer sti
 published under 1.0.0 reads with `volume_basis` null. The other market contracts keep their
 fingerprints and approvals.
 
+**Producers:** a producer that builds `prices` rows from `PRICES.schema` (for example
+`pa.Table.from_pylist(rows, schema=PRICES.schema)` with dict rows) must now give `volume_basis`
+(`None` when unknown), or pyarrow refuses the rows. market-data before 0.3.0 pins
+`open-data-store<0.5` and keeps writing 1.0.0 batches, which the store still publishes.
+
 ## 0.4.0: index calendar and dated changes
 
 No migration for existing callers. `membership_intervals` and `unresolved_members` take the new
