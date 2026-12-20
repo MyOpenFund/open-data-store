@@ -474,3 +474,18 @@ def test_conform_catalog_member_row():
     )
     t = table(CATALOG_MEMBERS, [row])
     assert conform(CATALOG_MEMBERS, t, now=NOW.replace(year=2027)).num_rows == 1
+
+
+def test_instrument_identifiers_1_1_is_an_auto_minor_of_1_0():
+    import dataclasses
+
+    from open_data_store.publisher.publish import _additive, _definition
+
+    old_schemes = MARKET_ID_SCHEMES_V1_0
+    cols = tuple(
+        dataclasses.replace(c, allowed=old_schemes) if c.name == "id_scheme" else c
+        for c in INSTRUMENT_IDENTIFIERS.columns
+    )
+    v1_0 = dataclasses.replace(INSTRUMENT_IDENTIFIERS, version="1.0.0", columns=cols)
+    assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["instrument_identifiers"]
+    assert _additive(_definition(v1_0), _definition(INSTRUMENT_IDENTIFIERS))

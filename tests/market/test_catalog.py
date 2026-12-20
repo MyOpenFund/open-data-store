@@ -196,3 +196,114 @@ def test_sorted_by_instrument():
 def test_naive_as_of_raises():
     with pytest.raises(ValueError, match="timezone-aware"):
         _run(_members(dict(instrument_id=A)), _prices(), as_of=datetime(2026, 12, 21))
+
+
+# --- review fixes (Fable, A1–A3) -----------------------------------------------------------------
+
+
+def test_closure_row_dated_after_as_of_still_ends(  # I1
+):
+    profiles = _profiles(
+        dict(instrument_id=A, valid_date=date(2026, 12, 20), status="closed",
+             closed_date=date(2020, 3, 31)),
+    )  # fmt: skip
+    got = _run(
+        _members(dict(instrument_id=A)),
+        _prices((A, date(2010, 1, 4))),
+        profiles,
+        as_of=datetime(2023, 1, 3, tzinfo=UTC),
+    )
+    assert got["valid_to"].to_pylist() == [date(2020, 4, 1)]
+
+
+def test_removed_then_readded_is_one_open_row():  # I2
+    members = _members(
+        dict(instrument_id=A, valid_date=date(2020, 1, 2), valid_to=date(2021, 1, 4)),
+        dict(instrument_id=A, valid_date=date(2022, 1, 3)),
+    )
+    got = _run(members, _prices((A, date(2010, 1, 4))))
+    assert got.to_pylist() == [
+        dict(instrument_id=A, index_code="mof_etf_v1", valid_from=date(2010, 1, 4),
+             valid_to=None, source_code="mof_catalog"),
+    ]  # fmt: skip
+
+
+def test_removed_twice_keeps_latest_removal():  # I2
+    as_of = datetime(2027, 1, 5, tzinfo=UTC)
+    members = _members(
+        dict(instrument_id=A, valid_date=date(2020, 1, 2), valid_to=date(2021, 1, 4)),
+        dict(instrument_id=A, valid_date=date(2022, 1, 3), valid_to=date(2023, 1, 3)),
+    )
+    got = _run(members, _prices((A, date(2010, 1, 4))), as_of=as_of)
+    assert got["valid_to"].to_pylist() == [date(2023, 1, 3)]
+
+
+def _two_source_profiles():
+    return _profiles(
+        dict(instrument_id=A, status="closed", closed_date=date(2020, 3, 31), source_code="s1"),
+        dict(instrument_id=A, status="active", source_code="s2"),
+    )
+
+
+def test_several_profile_sources_need_precedence():  # I3
+    with pytest.raises(ValueError, match="precedence"):
+        _run(_members(dict(instrument_id=A)), _prices((A, date(2010, 1, 4))),
+             _two_source_profiles())  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("precedence", "end"), [(("s1", "s2"), date(2020, 4, 1)), (("s2", "s1"), None)]
+)
+def test_profile_precedence_decides(precedence, end):  # I3
+    got = _run(
+        _members(dict(instrument_id=A)),
+        _prices((A, date(2010, 1, 4))),
+        _two_source_profiles(),
+        profile_precedence=precedence,
+    )
+    assert got["valid_to"].to_pylist() == [end]
+
+
+def test_profile_correction_with_later_known_at():  # I5: latest() on profiles
+    profiles = _profiles(
+        dict(instrument_id=A, status="closed", closed_date=date(2020, 3, 31)),
+        dict(instrument_id=A, status="active", known_at=datetime(2026, 12, 21, tzinfo=UTC)),
+    )
+    got = _run(_members(dict(instrument_id=A)), _prices((A, date(2010, 1, 4))), profiles)
+    assert got["valid_to"].to_pylist() == [None]
+
+
+def test_end_on_as_of_date_is_known():  # I5
+    got = _run(
+        _members(dict(instrument_id=A)),
+        _prices((A, date(2010, 1, 4))),
+        exits={A: date(2026, 12, 21)},
+    )
+    assert got["valid_to"].to_pylist() == [date(2026, 12, 21)]
+
+
+def test_end_day_after_as_of_is_open():  # I5
+    got = _run(
+        _members(dict(instrument_id=A)),
+        _prices((A, date(2010, 1, 4))),
+        exits={A: date(2026, 12, 22)},
+    )
+    assert got["valid_to"].to_pylist() == [None]
+
+
+def test_end_before_first_price_drops_member():  # I5
+    got = _run(
+        _members(dict(instrument_id=A)),
+        _prices((A, date(2010, 1, 4))),
+        exits={A: date(2010, 1, 4)},
+    )
+    assert got.num_rows == 0
+
+
+def test_empty_inputs():  # I5
+    empty_members = CATALOG_MEMBERS.schema.empty_table()
+    empty_profiles = INSTRUMENT_PROFILES.schema.empty_table()
+    assert _run(empty_members, _prices((A, date(2010, 1, 4))), empty_profiles).num_rows == 0
+    got = _run(_members(dict(instrument_id=A)), _prices((A, date(2010, 1, 4))), empty_profiles)
+    assert got.num_rows == 1
+    assert _run(_members(dict(instrument_id=A)), _prices()).num_rows == 0
