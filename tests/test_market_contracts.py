@@ -14,16 +14,23 @@ from open_data_store.contracts.standard import (
     FUNDAMENTALS,
 )
 from open_data_store.contracts.standard.market import (
+    ASSET_CLASSES,
+    CATALOG_MEMBERS,
     CORPORATE_ACTIONS,
     FETCH_LOG,
+    INCEPTION_BASES,
     INDEX_CALENDAR,
     INDEX_CHANGES,
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
+    INSTRUMENT_PROFILES,
+    INSTRUMENT_TYPES,
+    LEGAL_FORMS,
     LINK_REASONS,
     MARKET_CONTRACTS,
     MARKET_ID_SCHEMES,
     PRICES,
+    PROFILE_STATUSES,
     VENDOR_TOTAL_RETURN,
 )
 
@@ -47,9 +54,26 @@ MARKET_FINGERPRINTS_V1 = {
 }
 
 
+# instrument_identifiers 1.1.0: MARKET_ID_SCHEMES gained sec_series_id, sec_class_id, lei (a
+# vocabulary MINOR the publisher auto-approves over 1.0.0).
+MARKET_FINGERPRINTS_V1_1 = {
+    **MARKET_FINGERPRINTS_V1,
+    "instrument_identifiers": "c9f195fa3ab942e91474dde22acc9b7c046d890102090c7998df5c9198d61bd1",
+}
+
+
 def test_market_fingerprints_pinned():
     six = {c.name: c.fingerprint() for c in MARKET_CONTRACTS if c.name in MARKET_FINGERPRINTS_V1}
-    assert six == MARKET_FINGERPRINTS_V1
+    assert six == MARKET_FINGERPRINTS_V1_1
+
+
+def test_profile_contracts_pinned():
+    assert INSTRUMENT_PROFILES.fingerprint() == (
+        "cf5d70dfd1a61b07ac1131e7e25515fc89d7f798bb2dc69912d471e9a45a4aaf"
+    )
+    assert CATALOG_MEMBERS.fingerprint() == (
+        "b28e7819ed9339df13f76c52844f8fa6f7ef2da0af33f3eb2fad664016d74311"
+    )
 
 
 def test_new_contracts_pinned():
@@ -119,7 +143,7 @@ def test_new_contracts_are_market_contracts():
 
 
 def test_market_contracts_validate():
-    assert len(MARKET_CONTRACTS) == 8
+    assert len(MARKET_CONTRACTS) == 10
     for c in MARKET_CONTRACTS:
         validate_contract(c)
 
@@ -127,7 +151,7 @@ def test_market_contracts_validate():
 def test_common_shape():
     for c in MARKET_CONTRACTS:
         assert c.kind == "fact"
-        assert c.version == "1.0.0"
+        assert c.version == ("1.1.0" if c is INSTRUMENT_IDENTIFIERS else "1.0.0")
         assert c.entity_column_pair is None
         assert c.owner == "open-data-store"
         assert c.licence == "per-source; see the source registry"
@@ -333,3 +357,120 @@ def test_sources_contract_shape():
         assert SOURCES.column(flag).type == pa.bool_()
     assert SOURCES not in MARKET_CONTRACTS
     assert "sources" in {k[0] for k in discover_contracts()}
+
+
+# --- chantier 6: instrument profiles, catalogue members, identifier schemes MINOR ---------------
+
+
+MARKET_ID_SCHEMES_V1_0 = (
+    "figi",
+    "composite_figi",
+    "share_class_figi",
+    "isin",
+    "cik",
+    "ticker",
+    "source_symbol",
+    "export_member_id",
+    "export_name",
+    "successor_of",
+)
+
+
+def _profile_row(**over):
+    row = dict(
+        instrument_id="mof:" + uuid.UUID(int=1).hex,
+        instrument_type="etf",
+        legal_form="open_end_fund",
+        asset_class="fixed_income",
+        exposure_group="ust_20y_plus",
+        region="us",
+        issuer_name="Issuer A",
+        issuer_lei=None,
+        benchmark_name="Index A",
+        is_index_fund=True,
+        leverage_factor=1.0,
+        futures_based=False,
+        inception_date=date(2002, 7, 26),
+        inception_basis="derived_first_price",
+        status="active",
+        closed_date=None,
+        evidence="n_cen:2026q2;openfigi:ETP",
+        known_at_basis="load_time",
+        valid_date=date(2002, 7, 26),
+        known_at=ts("2026-12-20T12:00:00"),
+        known_at_kind="collected",
+        source_code="mof_catalog",
+        source_doc_id=None,
+    )
+    row.update(over)
+    return row
+
+
+def test_instrument_profiles_contract():
+    validate_contract(INSTRUMENT_PROFILES)
+    assert INSTRUMENT_PROFILES.natural_key == ("source_code", "instrument_id", "valid_date")
+    assert INSTRUMENT_PROFILES.column("status").allowed == PROFILE_STATUSES
+    assert INSTRUMENT_PROFILES.column("instrument_type").allowed == INSTRUMENT_TYPES
+    assert INSTRUMENT_PROFILES.column("legal_form").allowed == LEGAL_FORMS
+    assert INSTRUMENT_PROFILES.column("asset_class").allowed == ASSET_CLASSES
+    assert INSTRUMENT_PROFILES.column("inception_basis").allowed == INCEPTION_BASES
+    assert INSTRUMENT_PROFILES.column("leverage_factor").type == pa.float64()
+    assert INSTRUMENT_PROFILES.column("inception_date").type == pa.date32()
+    assert INSTRUMENT_PROFILES.column("closed_date").type == pa.date32()
+    assert INSTRUMENT_PROFILES.column("is_index_fund").type == pa.bool_()
+    assert not INSTRUMENT_PROFILES.column("status").nullable
+    assert INSTRUMENT_PROFILES.column("legal_form").nullable
+    assert not any(pa.types.is_nested(c.type) for c in INSTRUMENT_PROFILES.columns)
+    assert PROFILE_STATUSES == ("active", "closed", "merged", "no_daily_source")
+
+
+def test_catalog_members_contract():
+    validate_contract(CATALOG_MEMBERS)
+    assert CATALOG_MEMBERS.natural_key == (
+        "source_code",
+        "catalog_code",
+        "instrument_id",
+        "valid_date",
+    )
+    assert CATALOG_MEMBERS.column("valid_to").nullable
+    assert CATALOG_MEMBERS.column("valid_to").type == pa.date32()
+
+
+def test_market_id_schemes_minor():
+    assert MARKET_ID_SCHEMES[: len(MARKET_ID_SCHEMES_V1_0)] == MARKET_ID_SCHEMES_V1_0
+    assert MARKET_ID_SCHEMES[len(MARKET_ID_SCHEMES_V1_0) :] == (
+        "sec_series_id",
+        "sec_class_id",
+        "lei",
+    )
+    assert INSTRUMENT_IDENTIFIERS.version == "1.1.0"
+    others = [c for c in MARKET_CONTRACTS if c is not INSTRUMENT_IDENTIFIERS]
+    assert all(c.version == "1.0.0" for c in others)
+
+
+def test_new_contracts_in_market_contracts():
+    assert {INSTRUMENT_PROFILES, CATALOG_MEMBERS} <= set(MARKET_CONTRACTS)
+
+
+def test_conform_profiles_row():
+    t = table(INSTRUMENT_PROFILES, [_profile_row()])
+    assert conform(INSTRUMENT_PROFILES, t, now=NOW.replace(year=2027)).num_rows == 1
+    bad = table(INSTRUMENT_PROFILES, [_profile_row(status="dead")])
+    with pytest.raises(BatchInvalid, match="value_not_allowed:status"):
+        conform(INSTRUMENT_PROFILES, bad, now=NOW.replace(year=2027))
+
+
+def test_conform_catalog_member_row():
+    row = dict(
+        catalog_code="mof_etf_v1",
+        instrument_id="mof:" + uuid.UUID(int=1).hex,
+        valid_to=None,
+        known_at_basis="load_time",
+        valid_date=date(2026, 12, 20),
+        known_at=ts("2026-12-20T12:00:00"),
+        known_at_kind="collected",
+        source_code="mof_catalog",
+        source_doc_id=None,
+    )
+    t = table(CATALOG_MEMBERS, [row])
+    assert conform(CATALOG_MEMBERS, t, now=NOW.replace(year=2027)).num_rows == 1
