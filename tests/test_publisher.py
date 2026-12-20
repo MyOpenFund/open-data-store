@@ -1594,3 +1594,24 @@ def test_requires_declared_source_not_in_fingerprint():
     off = dataclasses.replace(PRICES, requires_declared_source=False)
     assert off.fingerprint() == PRICES.fingerprint()
     assert _definition(off) == _definition(PRICES)
+
+
+def test_batch_of_unknown_contract_stays_pending(approved):
+    # A producer-owned contract whose package is not installed where the publisher runs: the
+    # batch is not destroyed (quarantined) but left in landing with an error, and a later run
+    # with the package installed publishes it.
+    ref = land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    rep = publish_pending(approved, contracts={("fundamentals", 3): FUNDAMENTALS}, now=NOW)
+    assert not rep.published and not rep.quarantined
+    assert rep.errors == [
+        {
+            "batch_id": ref.batch_id,
+            "error": "unknown_contract:entity_observations_v1 (no installed package declares "
+            "it: install its producer package where the publisher runs, or move the batch out "
+            "of landing/ by hand if it is obsolete)",
+        }
+    ]
+    assert rep.exit_code == 1
+    assert ref.path.is_dir()
+    rep = publish_pending(approved, now=NOW)
+    assert [p["batch_id"] for p in rep.published] == [ref.batch_id] and not rep.errors

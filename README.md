@@ -230,7 +230,10 @@ quarantines failures in `landing/_quarantine/` with a `reason.json`, publishes t
 `reports/publisher/`. A batch that hits an infrastructure error (listed under `errors`, exit 1)
 stays in `landing/` for the next run, and so do the fact batches behind a failed identity batch,
 instead of being quarantined as `unknown_entity`. Those deferrals are `errors` entries too (no
-separate field): their `error` text starts with `deferred:`.
+separate field): their `error` text starts with `deferred:`. A batch of an undeclared source
+(`undeclared_source:`) or of a contract no installed package declares (`unknown_contract:`, e.g. a
+producer package missing where the publisher runs) also stays in `landing/` with an `errors` entry
+(exit 1) until a later run can publish it; an obsolete one is moved out by hand.
 `--tables NAME ...` (`publish_pending(cfg, tables=[...])`) publishes only the named landing tables, by
 contract table name with major (`prices_v1`); an unknown name is fatal. Batches of the other tables
 stay in `landing/` and are counted per table in `left_pending` of the report (`{}` without

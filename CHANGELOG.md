@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Producer-owned contracts on the store stack.** The NAS compose installs the optional
+  `OPEN_DATA_STORE_EXTRA_PACKAGES` (pip requirements) next to open-data-store, so the stack's
+  publisher discovers, approves and publishes contracts that producer packages declare through
+  the `open_data_store.contracts` entry point (first user: macro-data).
+- **A batch of an unknown contract is no longer quarantined.** The publisher leaves it in
+  `landing/` with an error `unknown_contract:<name>_v<major> (...)` in the run report (exit 1, as
+  an undeclared source), and a later run with the declaring package installed publishes it.
+  Before, it was moved to `landing/_quarantine/` and had to be moved back by hand.
+
 - `load_market_inputs` reads a store published under an earlier MINOR of a market contract:
   nullable columns the library's contract appended since are filled with nulls (they raised
   `KeyError`); a missing required column raises a `ValueError` naming the table and column.

@@ -79,8 +79,10 @@ class PublishReport:
     skipped_duplicates: list[str] = field(default_factory=list)
     skipped_rows: int = 0  # audited rows already published with identical values
     quarantined: list[dict] = field(default_factory=list)
-    # infrastructure failures on one batch, and fact batches deferred behind a failed identity
-    # batch (error text starting with "deferred:"); all of them stay in landing/ for a rerun
+    # infrastructure failures on one batch, fact batches deferred behind a failed identity batch
+    # (error text starting with "deferred:"), batches of an undeclared source
+    # ("undeclared_source:") or of a contract no installed package declares ("unknown_contract:");
+    # all of them stay in landing/ for a rerun
     errors: list[dict] = field(default_factory=list)
     # batches per landing table not selected by `tables`; {} when every table was selected
     left_pending: dict[str, int] = field(default_factory=dict)
@@ -512,7 +514,19 @@ class _Run:
             return self.quarantine(path, m, ["manifest_invalid"])
         c = self.contracts.get((m["contract"], major))
         if c is None:
-            return self.quarantine(path, m, [f"unknown_contract:{m['contract']}_v{major}"])
+            # A producer-owned contract whose package is not installed where the publisher runs
+            # (e.g. the NAS stack before OPEN_DATA_STORE_EXTRA_PACKAGES lists it): the batch is
+            # left in landing/ with an error, as for an undeclared source, never quarantined; a
+            # later run with the package installed publishes it.
+            self.rep.errors.append(
+                {
+                    "batch_id": bid,
+                    "error": f"unknown_contract:{m['contract']}_v{major} (no installed package "
+                    "declares it: install its producer package where the publisher runs, or move "
+                    "the batch out of landing/ by hand if it is obsolete)",
+                }
+            )
+            return None
         if c.fingerprint() != m["contract_fingerprint"] or c.version != m["contract_version"]:
             return self.quarantine(path, m, ["batch_written_with_other_contract_definition"])
         state = _approval_state(self.con, c)

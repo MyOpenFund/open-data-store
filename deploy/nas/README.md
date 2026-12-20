@@ -31,6 +31,22 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    the codes already in the store, then land new market batches. From 0.4.0, also approve
    `index_calendar:1 index_changes:1` (space-separated, like the other approvals in
    `OPEN_DATA_STORE_APPROVE`) before their first batches land.
+   Producer-owned contracts (a producer package that declares its own contracts, e.g.
+   macro-data): list the package in `OPEN_DATA_STORE_EXTRA_PACKAGES`, pinned to the exact version
+   the producer writes with, start the stack (`install` then shows its contracts in
+   `contracts list`), then approve them like the others. Install and approve before the
+   producer's first batches land. A batch of a contract the publisher does not know is not
+   quarantined: it stays in `landing/` with an `unknown_contract` error in the report until a run
+   with the package installed. When the producer upgrades its contracts, update the pin here in
+   the same step, or its batches are quarantined as written with another contract definition.
+   The package's own open-data-store requirement must accept the version at `OPEN_DATA_STORE_REF`:
+   pip installs both in one run and fails otherwise, and then nothing publishes (standard
+   contracts included) until the two pins agree. Move `OPEN_DATA_STORE_REF` and the producer pin
+   together. An `unknown_contract` batch that will never become known (an old major after a
+   contract moved on, a retired producer, a corrupt manifest) fails every run with exit 1 until
+   it is moved out of `landing/<table>/` by hand. A producer-owned identity contract (one that
+   resolves entities) must be installed before facts that need its entities land, or those facts
+   are quarantined as `unknown_entity`.
 4. To publish again, put new batches in `landing/` and start the stack again. The market-data
    job publishes the market tables itself (`publish --tables`); this stack's `publish` still
    publishes everything else left in `landing/`.
