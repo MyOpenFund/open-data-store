@@ -1,8 +1,8 @@
 """Store binding: the market inputs the recipes need, read from a store at one date (spec §7.4).
 
 Facts (prices, actions, snapshots, fetch log) are read as-of; identifier mappings, the index
-calendar and index changes are read latest, by design. Each contract is read at its own major
-(``<name>_v<major>``). No row is filtered by source: choosing a source is the recipes'
+calendar, index changes, instrument profiles and catalogue members are read latest, by design.
+Each contract is read at its own major (``<name>_v<major>``). No row is filtered by source: choosing a source is the recipes'
 ``source=`` / ``precedence=``. A dataset that is not
 published on the store yields an empty table with its contract schema, so the binding works on a
 store that holds only part of the market data. A store published under an earlier MINOR of a
@@ -18,12 +18,14 @@ import pyarrow as pa
 
 from open_data_store.contracts.base import Contract
 from open_data_store.contracts.standard.market import (
+    CATALOG_MEMBERS,
     CORPORATE_ACTIONS,
     FETCH_LOG,
     INDEX_CALENDAR,
     INDEX_CHANGES,
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
+    INSTRUMENT_PROFILES,
     PRICES,
 )
 from open_data_store.reader.api import Store, UnknownDataset
@@ -42,6 +44,8 @@ class MarketInputs:
     fetch_log: pa.Table
     calendar: pa.Table = field(default_factory=INDEX_CALENDAR.schema.empty_table)
     changes: pa.Table = field(default_factory=INDEX_CHANGES.schema.empty_table)
+    profiles: pa.Table = field(default_factory=INSTRUMENT_PROFILES.schema.empty_table)
+    catalog_members: pa.Table = field(default_factory=CATALOG_MEMBERS.schema.empty_table)
 
 
 def _read(
@@ -80,9 +84,9 @@ def load_market_inputs(
 ) -> MarketInputs:
     """Read the market inputs of ``store`` as known at ``as_of`` (tz-aware).
 
-    Prices, actions, snapshots and the fetch log are read as-of; identifiers, the index calendar
-    and index changes are read latest: at ``identifiers_as_of`` (tz-aware), default now (UTC);
-    pass it to reproduce a read. Each contract is read at its own major. No row is filtered by
+    Prices, actions, snapshots and the fetch log are read as-of; identifiers, the index calendar,
+    index changes, instrument profiles and catalogue members are read latest: at
+    ``identifiers_as_of`` (tz-aware), default now (UTC); pass it to reproduce a read. Each contract is read at its own major. No row is filtered by
     source: choosing a source is the recipes' ``source=`` / ``precedence=``.
     ``entity_id`` and ``batch_id`` are dropped, so every table follows its contract schema
     (empty and non-empty tables have the same schema; a dataset approved but not
@@ -102,4 +106,6 @@ def load_market_inputs(
         fetch_log=_read(store, FETCH_LOG, as_of),
         calendar=_read(store, INDEX_CALENDAR, now),
         changes=_read(store, INDEX_CHANGES, now),
+        profiles=_read(store, INSTRUMENT_PROFILES, now),
+        catalog_members=_read(store, CATALOG_MEMBERS, now),
     )

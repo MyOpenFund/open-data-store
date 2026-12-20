@@ -6,12 +6,14 @@ from conftest import NOW, identifier_row, price_row, snapshot_row, table, ts
 from test_publisher import declare, land
 
 from open_data_store.contracts.standard.market import (
+    CATALOG_MEMBERS,
     CORPORATE_ACTIONS,
     FETCH_LOG,
     INDEX_CALENDAR,
     INDEX_CHANGES,
     INDEX_SNAPSHOTS,
     INSTRUMENT_IDENTIFIERS,
+    INSTRUMENT_PROFILES,
     MARKET_CONTRACTS,
     PRICES,
 )
@@ -347,3 +349,97 @@ def test_missing_required_contract_column_is_a_clear_error(store, monkeypatch):
     )
     with pytest.raises(ValueError, match="prices_v1.*volume_exact"):
         load_market_inputs(store, as_of=LATE)
+
+
+# --- chantier 6: instrument profiles and catalogue members, read latest --------------------------
+
+
+_INSTR = "mof:" + "0" * 31 + "1"
+
+
+def _profile_row(**over):
+    base = dict(
+        instrument_id=_INSTR,
+        instrument_type="etf",
+        legal_form=None,
+        asset_class="equity",
+        exposure_group=None,
+        region="us",
+        issuer_name=None,
+        issuer_lei=None,
+        benchmark_name=None,
+        is_index_fund=None,
+        leverage_factor=1.0,
+        futures_based=None,
+        inception_date=date(1993, 1, 29),
+        inception_basis="derived_first_price",
+        status="active",
+        closed_date=None,
+        evidence=None,
+        known_at_basis="load_time",
+        valid_date=date(1993, 1, 29),
+        known_at=ts("2026-12-01T00:00:00"),
+        known_at_kind="collected",
+        source_code="srcx",
+        source_doc_id=None,
+    )
+    base.update(over)
+    return base
+
+
+def _member_row(**over):
+    base = dict(
+        catalog_code="mof_etf_v1",
+        instrument_id=_INSTR,
+        valid_to=None,
+        known_at_basis="load_time",
+        valid_date=date(2026, 12, 1),
+        known_at=ts("2026-12-01T00:00:00"),
+        known_at_kind="collected",
+        source_code="srcx",
+        source_doc_id=None,
+    )
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    ("contract", "row", "field"),
+    [
+        (INSTRUMENT_PROFILES, _profile_row(), "profiles"),
+        (CATALOG_MEMBERS, _member_row(), "catalog_members"),
+    ],
+)
+def test_profiles_and_members_read_latest(approved, contract, row, field):
+    with _latest_store(approved, contract, row) as s:
+        old = load_market_inputs(
+            s, as_of=ts("2020-01-01T00:00:00"), identifiers_as_of=ts("2026-12-02T00:00:00")
+        )
+        before = load_market_inputs(
+            s, as_of=ts("2026-12-02T00:00:00"), identifiers_as_of=ts("2026-11-15T00:00:00")
+        )
+    got = getattr(old, field)
+    assert got.num_rows == 1  # read latest: a 2020 as_of still sees it
+    assert got.schema.equals(contract.schema)
+    assert getattr(before, field).num_rows == 0  # bounded by identifiers_as_of
+
+
+def test_binding_without_new_datasets(store):
+    got = load_market_inputs(store, as_of=LATE)
+    assert got.profiles.num_rows == 0
+    assert got.profiles.schema.equals(INSTRUMENT_PROFILES.schema)
+    assert got.catalog_members.num_rows == 0
+    assert got.catalog_members.schema.equals(CATALOG_MEMBERS.schema)
+
+
+def test_inputs_constructor_backward_compatible():
+    empty = {c: c.schema.empty_table() for c in MARKET_CONTRACTS}
+    got = MarketInputs(
+        prices=empty[PRICES],
+        actions=empty[CORPORATE_ACTIONS],
+        snapshots=empty[INDEX_SNAPSHOTS],
+        identifiers=empty[INSTRUMENT_IDENTIFIERS],
+        fetch_log=empty[FETCH_LOG],
+    )
+    assert got.profiles.schema.equals(INSTRUMENT_PROFILES.schema)
+    assert got.catalog_members.schema.equals(CATALOG_MEMBERS.schema)
