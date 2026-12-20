@@ -31,6 +31,14 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    the codes already in the store, then land new market batches. From 0.4.0, also approve
    `index_calendar:1 index_changes:1` (space-separated, like the other approvals in
    `OPEN_DATA_STORE_APPROVE`) before their first batches land.
+   Producer-owned contracts (a producer package that declares its own contracts, e.g.
+   macro-data): list the package in `OPEN_DATA_STORE_EXTRA_PACKAGES`, pinned to the exact version
+   the producer writes with, start the stack (`install` then shows its contracts in
+   `contracts list`), then approve them like the others. Install and approve before the
+   producer's first batches land. A batch of a contract the publisher does not know is not
+   quarantined: it stays in `landing/` with an `unknown_contract` error in the report until a run
+   with the package installed. When the producer upgrades its contracts, update the pin here in
+   the same step, or its batches are quarantined as written with another contract definition.
 4. To publish again, put new batches in `landing/` and start the stack again. The market-data
    job publishes the market tables itself (`publish --tables`); this stack's `publish` still
    publishes everything else left in `landing/`.

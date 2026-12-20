@@ -2,7 +2,8 @@
 # .env (see .env.example); no secret in this file.
 #   catalog  Postgres for the DuckLake catalogue; always on, port OPEN_DATA_STORE_PG_BIND only
 #   init     creates the roles and the database (idempotent; same SQL as roles.sql)
-#   install  pip open-data-store at OPEN_DATA_STORE_REF into a volume
+#   install  pip open-data-store at OPEN_DATA_STORE_REF into a volume, plus the producer packages
+#            that declare their own contracts (OPEN_DATA_STORE_EXTRA_PACKAGES, optional)
 #   backup   pg_dump of the catalogue into <host dir>/backups/ (publish never runs without it)
 #   publish  optional contract approvals (OPEN_DATA_STORE_APPROVE), then `open-data-store publish`
 # Starting the stack runs init, install, backup and publish once each; start it again to publish
@@ -80,7 +81,8 @@ services:
         apt-get install -y -qq --no-install-recommends git &&
         python -m venv --clear /opt/venv &&
         /opt/venv/bin/pip install -q --no-cache-dir
-        "myopenfund-open-data-store[publisher] @ git+https://github.com/MyOpenFund/open-data-store@${OPEN_DATA_STORE_REF:?set}" &&
+        "myopenfund-open-data-store[publisher] @ git+https://github.com/MyOpenFund/open-data-store@${OPEN_DATA_STORE_REF:?set}"
+        ${OPEN_DATA_STORE_EXTRA_PACKAGES:-} &&
         /opt/venv/bin/open-data-store contracts list
 
   backup:

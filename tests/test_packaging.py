@@ -408,3 +408,14 @@ def test_dev_extra_has_twine_7_for_metadata_2_5():
     dev = _project()["optional-dependencies"]["dev"]
     assert "twine>=7" in dev
     assert not [d for d in dev if d.startswith("twine") and d != "twine>=7"]
+
+
+def test_nas_compose_installs_extra_producer_packages():
+    # Producer-owned contracts are discovered only where their package is installed: the stack
+    # installs OPEN_DATA_STORE_EXTRA_PACKAGES in the same pip run as open-data-store.
+    compose = (ROOT / "deploy" / "nas" / "compose.yaml").read_text(encoding="utf-8")
+    install = compose.split("  install:", 1)[1].split("\n  backup:", 1)[0]
+    assert "${OPEN_DATA_STORE_EXTRA_PACKAGES:-} &&" in install
+    assert install.index("open-data-store@") < install.index("OPEN_DATA_STORE_EXTRA_PACKAGES")
+    env = (ROOT / "deploy" / "nas" / ".env.example").read_text(encoding="utf-8")
+    assert "\nOPEN_DATA_STORE_EXTRA_PACKAGES=\n" in env

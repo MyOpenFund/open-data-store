@@ -512,7 +512,18 @@ class _Run:
             return self.quarantine(path, m, ["manifest_invalid"])
         c = self.contracts.get((m["contract"], major))
         if c is None:
-            return self.quarantine(path, m, [f"unknown_contract:{m['contract']}_v{major}"])
+            # A producer-owned contract whose package is not installed where the publisher runs
+            # (e.g. the NAS stack before OPEN_DATA_STORE_EXTRA_PACKAGES lists it): the batch is
+            # left in landing/ with an error, as for an undeclared source, never quarantined; a
+            # later run with the package installed publishes it.
+            self.rep.errors.append(
+                {
+                    "batch_id": bid,
+                    "error": f"unknown_contract:{m['contract']}_v{major} (install the package "
+                    "that declares it where the publisher runs)",
+                }
+            )
+            return None
         if c.fingerprint() != m["contract_fingerprint"] or c.version != m["contract_version"]:
             return self.quarantine(path, m, ["batch_written_with_other_contract_definition"])
         state = _approval_state(self.con, c)
