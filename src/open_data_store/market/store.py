@@ -2,9 +2,9 @@
 
 Facts (prices, actions, snapshots, fetch log) are read as-of; identifier mappings, the index
 calendar, index changes, instrument profiles and catalogue members are read latest, by design.
-Each contract is read at its own major (``<name>_v<major>``). No row is filtered by source: choosing a source is the recipes'
-``source=`` / ``precedence=``. A dataset that is not
-published on the store yields an empty table with its contract schema, so the binding works on a
+Each contract is read at its own major (``<name>_v<major>``). No row is filtered by source:
+choosing a source is the recipes' ``source=`` / ``precedence=``. A dataset that is not published
+on the store yields an empty table with its contract schema, so the binding works on a
 store that holds only part of the market data. A store published under an earlier MINOR of a
 contract reads with the columns appended since filled with nulls.
 """
@@ -86,8 +86,9 @@ def load_market_inputs(
 
     Prices, actions, snapshots and the fetch log are read as-of; identifiers, the index calendar,
     index changes, instrument profiles and catalogue members are read latest: at
-    ``identifiers_as_of`` (tz-aware), default now (UTC); pass it to reproduce a read. Each contract is read at its own major. No row is filtered by
-    source: choosing a source is the recipes' ``source=`` / ``precedence=``.
+    ``identifiers_as_of`` (tz-aware), default now (UTC); pass it to reproduce a read. Each
+    contract is read at its own major. No row is filtered by source: choosing a source is the
+    recipes' ``source=`` / ``precedence=``.
     ``entity_id`` and ``batch_id`` are dropped, so every table follows its contract schema
     (empty and non-empty tables have the same schema; a dataset approved but not
     yet published, or not approved, gives an empty table).
