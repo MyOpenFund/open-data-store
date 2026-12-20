@@ -80,6 +80,19 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## 0.5.0: instrument profiles and catalogues
+
+No migration for existing callers. `MarketInputs` gains `profiles` and `catalog_members`, optional
+fields with empty defaults; a store without them reads them empty. The new recipe
+`market.catalog.catalog_intervals` is additive.
+
+Operators (for example the NAS stack): set `OPEN_DATA_STORE_REF` to the 0.5.0 release, add
+`instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE` (with
+`OPEN_DATA_STORE_APPROVED_BY`) and redeploy. `instrument_identifiers` 1.1.0 is a vocabulary MINOR
+of 1.0.0 (three identifier schemes appended): the publisher approves it by itself on the first
+batch (`auto-minor` in the run report); batches written by an older producer still publish. The
+other market contracts keep their fingerprints and approvals.
+
 ## 0.4.0: index calendar and dated changes
 
 No migration for existing callers. `membership_intervals` and `unresolved_members` take the new

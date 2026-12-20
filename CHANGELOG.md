@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (unreleased)
+
+- New standard contracts `instrument_profiles` (what an instrument is: type, legal form, asset
+  class, exposure, issuer, index tracked, leverage, inception, status) and `catalog_members`
+  (curated catalogues such as a benchmark ETF list), both v1, read latest by
+  `load_market_inputs` (`MarketInputs.profiles`, `.catalog_members`).
+- `instrument_identifiers` 1.1.0: identifier schemes `sec_series_id`, `sec_class_id`, `lei`
+  appended (a MINOR the publisher auto-approves).
+- New recipe `market.catalog.catalog_intervals`: a catalogue's universe at a date, each member
+  from its first priced session, ended only on evidence (`INTERVALS_SCHEMA`).
+- `docs/PUBLIC_API.md` (partial: the names above and the store binding).
 
 - `load_market_inputs` reads a store published under an earlier MINOR of a market contract:
   nullable columns the library's contract appended since are filled with nulls (they raised
