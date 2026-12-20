@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (unreleased)
+
+- New standard contracts `instrument_profiles` (what an instrument is: type, legal form, asset
+  class, exposure, issuer, index tracked, leverage, inception, status) and `catalog_members`
+  (curated catalogues such as a benchmark ETF list), both v1, read latest by
+  `load_market_inputs` (`MarketInputs.profiles`, `.catalog_members`).
+- `instrument_identifiers` 1.1.0: identifier schemes `sec_series_id`, `sec_class_id`, `lei`
+  appended (a MINOR the publisher auto-approves).
+- `prices` 1.1.0: nullable `volume_basis` (`regular_session`, `extended_23h`) appended (a MINOR
+  the publisher auto-approves); `VOLUME_BASES`. Producers that build `prices` rows from
+  `PRICES.schema` must give `volume_basis` (null when unknown): see `docs/MIGRATION.md`.
+- New recipe `market.catalog.catalog_intervals`: a catalogue's universe at a date, each member
+  from its first priced session, ended only on evidence (`INTERVALS_SCHEMA`).
+- `docs/PUBLIC_API.md` (partial: the names above and the store binding).
 
 - **Producer-owned contracts on the store stack.** The NAS compose installs the optional
   `OPEN_DATA_STORE_EXTRA_PACKAGES` (pip requirements) next to open-data-store, so the stack's

@@ -13,27 +13,37 @@ from open_data_store.contracts.standard._common import BITEMPORAL_COLUMNS
 __all__ = [
     "ACTION_TYPES",
     "AMOUNT_BASES",
+    "ASSET_CLASSES",
     "CALENDAR_EVENT_TYPES",
     "CALENDAR_STATUSES",
+    "CATALOG_MEMBERS",
     "CORPORATE_ACTIONS",
     "FETCH_LOG",
     "FETCH_STATUSES",
     "INDEX_CALENDAR",
     "INDEX_CHANGES",
     "INDEX_CHANGE_KINDS",
+    "INCEPTION_BASES",
     "INDEX_SNAPSHOTS",
     "INSTRUMENT_IDENTIFIERS",
+    "INSTRUMENT_PROFILES",
+    "INSTRUMENT_TYPES",
     "KNOWN_AT_BASES",
+    "LEGAL_FORMS",
     "LINK_REASONS",
     "MARKET_CONTRACTS",
     "MARKET_ID_SCHEMES",
     "PER_SHARE_BASES",
     "PRICES",
     "PRICE_BASES",
+    "PROFILE_STATUSES",
     "VENDOR_TOTAL_RETURN",
+    "VOLUME_BASES",
 ]
 
 PRICE_BASES = ("raw",)
+# What a session's volume covers: the regular session, or Massive's 23-hour day (from 2026-12-07).
+VOLUME_BASES = ("regular_session", "extended_23h")
 KNOWN_AT_BASES = (
     "session_close",
     "fetch_time",
@@ -66,11 +76,20 @@ MARKET_ID_SCHEMES = (
     "export_member_id",
     "export_name",
     "successor_of",
+    # 1.1.0 (MINOR, appended): fund identifiers for instrument profiles
+    "sec_series_id",
+    "sec_class_id",
+    "lei",
 )
 FETCH_STATUSES = ("ok", "empty", "not_found", "partial", "error")
 LINK_REASONS = ("successor", "venue_change", "manual")
 CALENDAR_EVENT_TYPES = ("review", "rebalance")
 CALENDAR_STATUSES = ("verified", "rule", "projected")
+INSTRUMENT_TYPES = ("etf", "etn", "closed_end_fund", "common_stock", "adr", "other")
+LEGAL_FORMS = ("open_end_fund", "uit", "grantor_trust", "commodity_pool", "other")
+ASSET_CLASSES = ("equity", "fixed_income", "commodity", "currency", "real_estate", "multi_asset")
+PROFILE_STATUSES = ("active", "closed", "merged", "no_daily_source")
+INCEPTION_BASES = ("derived_first_price", "prospectus", "n_cen")
 INDEX_CHANGE_KINDS = ("add", "remove")
 
 _LICENCE = "per-source; see the source registry"
@@ -91,15 +110,16 @@ _KNOWN_AT_BASIS = Column(
 )
 
 
-def _contract(name, doc, columns, natural_key, checks=()):
+def _contract(name, doc, columns, natural_key, checks=(), *, version="1.0.0", appended=()):
     return Contract(
         name=name,
-        version="1.0.0",
+        version=version,
         kind="fact",
         owner="open-data-store",
         licence=_LICENCE,
         doc=doc,
-        columns=(*columns, _KNOWN_AT_BASIS, *BITEMPORAL_COLUMNS),
+        # ``appended``: nullable columns a MINOR added, kept after the common ones (MINOR rule)
+        columns=(*columns, _KNOWN_AT_BASIS, *BITEMPORAL_COLUMNS, *appended),
         natural_key=natural_key,
         entity_column_pair=None,
         partition_by=("source_code",),
@@ -129,6 +149,16 @@ PRICES = _contract(
         ),
     ),
     ("source_code", "source_symbol", "valid_date"),
+    version="1.1.0",
+    appended=(
+        Column(
+            "volume_basis",
+            pa.string(),
+            allowed=VOLUME_BASES,
+            doc="What volume covers: regular_session or extended_23h; null when unknown. "
+            "Volumes of two bases do not compare: lag volume features at a basis change.",
+        ),
+    ),
 )
 
 CORPORATE_ACTIONS = _contract(
@@ -239,6 +269,7 @@ INSTRUMENT_IDENTIFIERS = _contract(
         ),
     ),
     ("source_code", "instrument_id", "id_scheme", "id_value", "valid_date"),
+    version="1.1.0",
 )
 
 FETCH_LOG = _contract(
@@ -350,6 +381,87 @@ INDEX_CHANGES = _contract(
     ),
 )
 
+_INSTRUMENT_ID = Column(
+    "instrument_id",
+    pa.string(),
+    nullable=False,
+    doc="Opaque instrument id ('mof:' + UUID4 hex), as in instrument_identifiers.",
+)
+
+INSTRUMENT_PROFILES = _contract(
+    "instrument_profiles",
+    "One row per instrument and validity: what the instrument is (type, legal form, asset "
+    "class, exposure, issuer, index tracked, leverage, inception, status). valid_date is the start "
+    "of validity; a later fact is a new row, a correction a later known_at. Read latest, like the "
+    "identifier mappings: a profile describes the instrument, it does not date when it was known.",
+    (
+        _INSTRUMENT_ID,
+        Column(
+            "instrument_type",
+            pa.string(),
+            nullable=False,
+            allowed=INSTRUMENT_TYPES,
+            doc="What the instrument is.",
+        ),
+        Column("legal_form", pa.string(), allowed=LEGAL_FORMS, doc="Fund legal form, if a fund."),
+        Column("asset_class", pa.string(), allowed=ASSET_CLASSES, doc="Main asset class."),
+        Column(
+            "exposure_group",
+            pa.string(),
+            doc="Groups equivalent instruments across issuers, e.g. 'us_large_cap_blend'.",
+        ),
+        Column(
+            "region",
+            pa.string(),
+            doc="'us', 'global', 'developed_ex_us', 'emerging', 'europe', 'eurozone' or an "
+            "ISO 3166 alpha-2 country.",
+        ),
+        Column("issuer_name", pa.string(), doc="Issuer or sponsor name."),
+        Column("issuer_lei", pa.string(), doc="LEI of the fund or issuer, when known."),
+        Column("benchmark_name", pa.string(), doc="Index tracked, as stated by its source."),
+        Column("is_index_fund", pa.bool_(), doc="True for an index-tracking fund."),
+        Column(
+            "leverage_factor",
+            pa.float64(),
+            doc="1.0 for a plain product; -1, 2, -3 ... for inverse and leveraged ones.",
+        ),
+        Column("futures_based", pa.bool_(), doc="Exposure through futures (roll cost)."),
+        Column("inception_date", pa.date32(), doc="Inception (see inception_basis)."),
+        Column(
+            "inception_basis",
+            pa.string(),
+            allowed=INCEPTION_BASES,
+            doc="Where inception_date comes from.",
+        ),
+        Column(
+            "status",
+            pa.string(),
+            nullable=False,
+            allowed=PROFILE_STATUSES,
+            doc="active, closed, merged, or no_daily_source (stored without a daily source).",
+        ),
+        Column("closed_date", pa.date32(), doc="Last session, when closed or merged."),
+        Column("evidence", pa.string(), doc="What confirmed the row, e.g. 'n_cen:2026q2'."),
+    ),
+    ("source_code", "instrument_id", "valid_date"),
+)
+
+CATALOG_MEMBERS = _contract(
+    "catalog_members",
+    "One row per instrument in a curated catalogue (e.g. a benchmark ETF list). valid_date is "
+    "the date the instrument was added to the catalogue, valid_to the date it was removed. A "
+    "catalogue is an ex-post choice: it is read latest, and its universe recipe starts each member "
+    "at its first priced session, not at valid_date.",
+    (
+        Column(
+            "catalog_code", pa.string(), nullable=False, doc="The catalogue, e.g. 'mof_etf_v1'."
+        ),
+        _INSTRUMENT_ID,
+        Column("valid_to", pa.date32(), doc="Date removed from the catalogue; null while in it."),
+    ),
+    ("source_code", "catalog_code", "instrument_id", "valid_date"),
+)
+
 MARKET_CONTRACTS = (
     PRICES,
     CORPORATE_ACTIONS,
@@ -359,4 +471,6 @@ MARKET_CONTRACTS = (
     FETCH_LOG,
     INDEX_CALENDAR,
     INDEX_CHANGES,
+    INSTRUMENT_PROFILES,
+    CATALOG_MEMBERS,
 )

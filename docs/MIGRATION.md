@@ -80,6 +80,26 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## 0.5.0: instrument profiles and catalogues
+
+No migration for existing callers. `MarketInputs` gains `profiles` and `catalog_members`, optional
+fields with empty defaults; a store without them reads them empty. The new recipe
+`market.catalog.catalog_intervals` is additive.
+
+Operators (for example the NAS stack): set `OPEN_DATA_STORE_REF` to the 0.5.0 release, add
+`instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE` (with
+`OPEN_DATA_STORE_APPROVED_BY`) and redeploy. `instrument_identifiers` 1.1.0 is a vocabulary MINOR
+of 1.0.0 (three identifier schemes appended): the publisher approves it by itself on the first
+batch (`auto-minor` in the run report); batches written by an older producer still publish. `prices` 1.1.0
+(nullable `volume_basis` appended) is the same kind of MINOR: approved by itself, and a table
+published under 1.0.0 reads with `volume_basis` null. The other market contracts keep their
+fingerprints and approvals.
+
+**Producers:** a producer that builds `prices` rows from `PRICES.schema` (for example
+`pa.Table.from_pylist(rows, schema=PRICES.schema)` with dict rows) must now give `volume_basis`
+(`None` when unknown), or pyarrow refuses the rows. market-data before 0.3.0 pins
+`open-data-store<0.5` and keeps writing 1.0.0 batches, which the store still publishes.
+
 ## 0.4.0: index calendar and dated changes
 
 No migration for existing callers. `membership_intervals` and `unresolved_members` take the new

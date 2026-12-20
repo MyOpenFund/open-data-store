@@ -112,6 +112,21 @@ or rebalance event: `event_type` `review`/`rebalance`, `last_old_session`, `stat
 In both, `valid_date` is the effective date, and `is_active = false` retires a moved, corrected or
 cancelled row. Approve them with the others.
 
+Two more (v1, `fact`, since 0.5.0) describe instruments and curated catalogues:
+`instrument_profiles` (one row per instrument and validity: `instrument_type`, `legal_form`,
+`asset_class`, `exposure_group`, `region`, issuer, `benchmark_name`, `leverage_factor`,
+`futures_based`, `inception_date`, `status` `active`/`closed`/`merged`/`no_daily_source`,
+`closed_date`, `evidence`) and `catalog_members` (one row per instrument of a catalogue such as a
+benchmark ETF list: `catalog_code`, `valid_date` = date added, `valid_to` = date removed). Both are
+read latest, like the identifier mappings. `instrument_identifiers` 1.1.0 adds the identifier
+schemes `sec_series_id`, `sec_class_id` and `lei` (a MINOR the publisher approves by itself).
+
+`prices` 1.1.0 appends a nullable `volume_basis` (`regular_session` or `extended_23h`; null when
+unknown), also a MINOR the publisher approves by itself. Volumes of two bases do not compare:
+Massive counts a 23-hour day from 2026-12-07, a regular-session history does not. A consumer lags
+volume features at a basis change. Prices keep `known_at` = the session close, so a close is
+usable from the next session by default: an availability rule, not a shifted `known_at`.
+
 **Sources: declared, never enforced.** One install has one owner, and everything in the owner's
 base is readable by the owner: licences are the owner's responsibility, so the tools record them
 and never enforce them. A declaration is stored in the `sources` dataset (contract `sources`, one
@@ -136,7 +151,7 @@ with installed adapters' and gives `None` for undeclared codes.
 
 **Recipes** are pure functions over Arrow tables (extra `pip install "myopenfund-open-data-store[recipes]"`).
 Signatures, from the submodules `market.membership`, `market.returns`, `market.coverage`,
-`market.asof` (`asof`, `latest`, `sessions`) and `market.store`:
+`market.catalog`, `market.asof` (`asof`, `latest`, `sessions`) and `market.store`:
 
 ```python
 membership_intervals(snapshots, identifiers, *, index_code, as_of, staleness_days=45, precedence=(),
@@ -150,8 +165,20 @@ coverage(intervals, prices_resolved, sessions, fetch_coverage=None, *, unresolve
          max_missing_share=0.02, min_delisting_gap_sessions=5)               # -> CoverageResult
 delisting_exits(intervals, prices_resolved, sessions, *, rule="last_close", fixed_return=None,
                 post_prices=None, fetch_coverage=None, min_delisting_gap_sessions=5)
+catalog_intervals(catalog_members, profiles, prices_resolved, *, catalog_code, as_of,
+                  exits=None, profile_precedence=())                       # INTERVALS_SCHEMA
 load_market_inputs(store, *, as_of, identifiers_as_of=None)                 # -> MarketInputs
 ```
+
+**Catalogues are an ex-post choice.** A curated catalogue (e.g. benchmark ETFs chosen today) is
+read latest, and `catalog_intervals` starts each member at its first resolved session on or
+before `as_of`, never at the date it was added. A backtest over a catalogue therefore carries a
+selection bias: state it with the results. A member ends only on evidence (removal from the
+catalogue, a `closed`/`merged` profile with `closed_date`, or the caller's `exits`); an end after
+`as_of` is not known yet and the interval stays open. Stale prices never end a membership: pass
+`fetch_coverage` to `coverage`, or do not read its `delisted` label as an exit for catalogue
+rows. The intervals have the shape of `membership_intervals`', one row per member, so they
+concatenate with index intervals.
 
 `load_market_inputs` (`open_data_store.market.store`) reads each contract at its own major
 (`prices_v1`, ...), prices, actions, snapshots and the fetch log as-of and the identifiers latest,
@@ -159,8 +186,9 @@ filters no row by source and drops `entity_id`/`batch_id`. `identifiers_as_of` (
 pins the identifier read to reproduce a load. A dataset approved but not published yet, or not
 approved, gives an empty table with its contract schema. Only the latest vintage knowable at `as_of`
 is kept per key: call the recipes with the same `as_of` as the load. The index calendar and the
-index changes are read latest like the identifiers (`MarketInputs.calendar`,
-`MarketInputs.changes`), whatever their `known_at`.
+index changes, the instrument profiles and the catalogue members are read latest like the
+identifiers (`MarketInputs.calendar`, `.changes`, `.profiles`, `.catalog_members`), whatever
+their `known_at`.
 
 **Dated boundaries.** Pass `calendar=` and `changes=` to `membership_intervals` and
 `unresolved_members` to move an entry or exit off the snapshot date. For consecutive snapshots
