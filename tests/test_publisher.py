@@ -1606,8 +1606,9 @@ def test_batch_of_unknown_contract_stays_pending(approved):
     assert rep.errors == [
         {
             "batch_id": ref.batch_id,
-            "error": "unknown_contract:entity_observations_v1 (install the package that "
-            "declares it where the publisher runs)",
+            "error": "unknown_contract:entity_observations_v1 (no installed package declares "
+            "it: install its producer package where the publisher runs, or move the batch out "
+            "of landing/ by hand if it is obsolete)",
         }
     ]
     assert rep.exit_code == 1

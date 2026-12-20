@@ -22,7 +22,9 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
   checksum, re-validates the rows against the approved contract, recomputes the batch id and the
   row hash, then publishes. Failures are quarantined with a `reason.json` and never stop the other
   batches. Existing directories are never overwritten. A file lock (`landing/.publisher.lock`)
-  refuses a second concurrent publisher. A batch that hit an infrastructure error stays in place
+  refuses a second concurrent publisher. A batch of a contract no installed package declares
+  (producer-owned contracts are discovered from installed packages) is not quarantined either: it
+  stays in place with an `unknown_contract:` error until the package is installed. A batch that hit an infrastructure error stays in place
   and is retried by the next run. Once an identity batch has hit one, a fact batch with an
   unresolved entity is not quarantined (`unknown_entity`) for the rest of the run: it may need
   the entities of the failed batch, so it also stays in place, reported under `errors` as

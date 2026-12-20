@@ -73,16 +73,20 @@ services:
     restart: "no"
     volumes:
       - venv:/opt/venv
+    environment:
+      # passed as data, not pasted into the command: `>=`, `;` or `$(...)` in it are never shell
+      OPEN_DATA_STORE_EXTRA_PACKAGES: ${OPEN_DATA_STORE_EXTRA_PACKAGES:-}
     command:
       - sh
       - -c
       - >-
+        set -f &&
         apt-get update -qq &&
         apt-get install -y -qq --no-install-recommends git &&
         python -m venv --clear /opt/venv &&
         /opt/venv/bin/pip install -q --no-cache-dir
         "myopenfund-open-data-store[publisher] @ git+https://github.com/MyOpenFund/open-data-store@${OPEN_DATA_STORE_REF:?set}"
-        ${OPEN_DATA_STORE_EXTRA_PACKAGES:-} &&
+        $$OPEN_DATA_STORE_EXTRA_PACKAGES &&
         /opt/venv/bin/open-data-store contracts list
 
   backup:

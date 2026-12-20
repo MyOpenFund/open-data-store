@@ -415,7 +415,9 @@ def test_nas_compose_installs_extra_producer_packages():
     # installs OPEN_DATA_STORE_EXTRA_PACKAGES in the same pip run as open-data-store.
     compose = (ROOT / "deploy" / "nas" / "compose.yaml").read_text(encoding="utf-8")
     install = compose.split("  install:", 1)[1].split("\n  backup:", 1)[0]
-    assert "${OPEN_DATA_STORE_EXTRA_PACKAGES:-} &&" in install
-    assert install.index("open-data-store@") < install.index("OPEN_DATA_STORE_EXTRA_PACKAGES")
+    # passed through the environment, expanded unquoted with globbing off: never parsed as shell
+    assert "OPEN_DATA_STORE_EXTRA_PACKAGES: ${OPEN_DATA_STORE_EXTRA_PACKAGES:-}" in install
+    assert "$$OPEN_DATA_STORE_EXTRA_PACKAGES &&" in install and "set -f" in install
+    assert install.index("open-data-store@") < install.index("$$OPEN_DATA_STORE_EXTRA_PACKAGES")
     env = (ROOT / "deploy" / "nas" / ".env.example").read_text(encoding="utf-8")
     assert "\nOPEN_DATA_STORE_EXTRA_PACKAGES=\n" in env
