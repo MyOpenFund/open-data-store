@@ -21,6 +21,8 @@ is stable. `tests/test_public_api.py` imports every name listed here.
 - `open_data_store.contracts.standard.market.ASSET_CLASSES`
 - `open_data_store.contracts.standard.market.PROFILE_STATUSES`
 - `open_data_store.contracts.standard.market.INCEPTION_BASES`
+- `open_data_store.contracts.standard.market.VOLUME_BASES` — values of `prices.volume_basis`
+  (`prices` 1.1.0).
 - `open_data_store.contracts.standard.market.MARKET_ID_SCHEMES` — gained `sec_series_id`,
   `sec_class_id`, `lei` (`instrument_identifiers` 1.1.0).
 

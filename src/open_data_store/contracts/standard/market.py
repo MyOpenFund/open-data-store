@@ -38,9 +38,12 @@ __all__ = [
     "PRICE_BASES",
     "PROFILE_STATUSES",
     "VENDOR_TOTAL_RETURN",
+    "VOLUME_BASES",
 ]
 
 PRICE_BASES = ("raw",)
+# What a session's volume covers: the regular session, or Massive's 23-hour day (from 2026-12-07).
+VOLUME_BASES = ("regular_session", "extended_23h")
 KNOWN_AT_BASES = (
     "session_close",
     "fetch_time",
@@ -107,7 +110,7 @@ _KNOWN_AT_BASIS = Column(
 )
 
 
-def _contract(name, doc, columns, natural_key, checks=(), *, version="1.0.0"):
+def _contract(name, doc, columns, natural_key, checks=(), *, version="1.0.0", appended=()):
     return Contract(
         name=name,
         version=version,
@@ -115,7 +118,8 @@ def _contract(name, doc, columns, natural_key, checks=(), *, version="1.0.0"):
         owner="open-data-store",
         licence=_LICENCE,
         doc=doc,
-        columns=(*columns, _KNOWN_AT_BASIS, *BITEMPORAL_COLUMNS),
+        # ``appended``: nullable columns a MINOR added, kept after the common ones (MINOR rule)
+        columns=(*columns, _KNOWN_AT_BASIS, *BITEMPORAL_COLUMNS, *appended),
         natural_key=natural_key,
         entity_column_pair=None,
         partition_by=("source_code",),
@@ -145,6 +149,16 @@ PRICES = _contract(
         ),
     ),
     ("source_code", "source_symbol", "valid_date"),
+    version="1.1.0",
+    appended=(
+        Column(
+            "volume_basis",
+            pa.string(),
+            allowed=VOLUME_BASES,
+            doc="What volume covers: regular_session or extended_23h; null when unknown. "
+            "Volumes of two bases do not compare: lag volume features at a basis change.",
+        ),
+    ),
 )
 
 CORPORATE_ACTIONS = _contract(

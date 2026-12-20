@@ -55,9 +55,11 @@ MARKET_FINGERPRINTS_V1 = {
 
 
 # instrument_identifiers 1.1.0: MARKET_ID_SCHEMES gained sec_series_id, sec_class_id, lei (a
-# vocabulary MINOR the publisher auto-approves over 1.0.0).
+# vocabulary MINOR the publisher auto-approves over 1.0.0). prices 1.1.0: nullable volume_basis
+# appended (decision 2026-12-20, second-review S10).
 MARKET_FINGERPRINTS_V1_1 = {
     **MARKET_FINGERPRINTS_V1,
+    "prices": "f39753f2449c65f9d2bea9444d17d0a507b55e27d66f9a1238ca2533bfbf6493",
     "instrument_identifiers": "c9f195fa3ab942e91474dde22acc9b7c046d890102090c7998df5c9198d61bd1",
 }
 
@@ -151,7 +153,7 @@ def test_market_contracts_validate():
 def test_common_shape():
     for c in MARKET_CONTRACTS:
         assert c.kind == "fact"
-        assert c.version == ("1.1.0" if c is INSTRUMENT_IDENTIFIERS else "1.0.0")
+        assert c.version == ("1.1.0" if c in (INSTRUMENT_IDENTIFIERS, PRICES) else "1.0.0")
         assert c.entity_column_pair is None
         assert c.owner == "open-data-store"
         assert c.licence == "per-source; see the source registry"
@@ -444,7 +446,7 @@ def test_market_id_schemes_minor():
         "lei",
     )
     assert INSTRUMENT_IDENTIFIERS.version == "1.1.0"
-    others = [c for c in MARKET_CONTRACTS if c is not INSTRUMENT_IDENTIFIERS]
+    others = [c for c in MARKET_CONTRACTS if c not in (INSTRUMENT_IDENTIFIERS, PRICES)]
     assert all(c.version == "1.0.0" for c in others)
 
 
@@ -489,3 +491,33 @@ def test_instrument_identifiers_1_1_is_an_auto_minor_of_1_0():
     v1_0 = dataclasses.replace(INSTRUMENT_IDENTIFIERS, version="1.0.0", columns=cols)
     assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["instrument_identifiers"]
     assert _additive(_definition(v1_0), _definition(INSTRUMENT_IDENTIFIERS))
+
+
+# --- volume basis (decision 2026-12-20, second-review S10) ----------------------------------------
+
+
+def test_prices_volume_basis_minor():
+    from open_data_store.contracts.standard.market import VOLUME_BASES
+
+    assert VOLUME_BASES == ("regular_session", "extended_23h")
+    col = PRICES.column("volume_basis")
+    assert col.nullable and col.allowed == VOLUME_BASES
+    assert PRICES.columns[-1].name == "volume_basis"  # appended last: a MINOR
+    assert PRICES.version == "1.1.0"
+
+
+def test_prices_1_1_is_an_auto_minor_of_1_0():
+    import dataclasses
+
+    from open_data_store.publisher.publish import _additive, _definition
+
+    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-1])
+    assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["prices"]
+    assert _additive(_definition(v1_0), _definition(PRICES))
+
+
+def test_prices_row_with_volume_basis_conforms():
+    row = price_row(volume_basis="extended_23h")
+    assert conform(PRICES, table(PRICES, [row]), now=NOW).num_rows == 1
+    with pytest.raises(BatchInvalid, match="value_not_allowed:volume_basis"):
+        conform(PRICES, table(PRICES, [price_row(volume_basis="24h")]), now=NOW)

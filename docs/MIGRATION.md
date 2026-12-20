@@ -90,8 +90,10 @@ Operators (for example the NAS stack): set `OPEN_DATA_STORE_REF` to the 0.5.0 re
 `instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE` (with
 `OPEN_DATA_STORE_APPROVED_BY`) and redeploy. `instrument_identifiers` 1.1.0 is a vocabulary MINOR
 of 1.0.0 (three identifier schemes appended): the publisher approves it by itself on the first
-batch (`auto-minor` in the run report); batches written by an older producer still publish. The
-other market contracts keep their fingerprints and approvals.
+batch (`auto-minor` in the run report); batches written by an older producer still publish. `prices` 1.1.0
+(nullable `volume_basis` appended) is the same kind of MINOR: approved by itself, and a table
+published under 1.0.0 reads with `volume_basis` null. The other market contracts keep their
+fingerprints and approvals.
 
 ## 0.4.0: index calendar and dated changes
 

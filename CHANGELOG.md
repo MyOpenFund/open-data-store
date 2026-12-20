@@ -8,6 +8,8 @@
   `load_market_inputs` (`MarketInputs.profiles`, `.catalog_members`).
 - `instrument_identifiers` 1.1.0: identifier schemes `sec_series_id`, `sec_class_id`, `lei`
   appended (a MINOR the publisher auto-approves).
+- `prices` 1.1.0: nullable `volume_basis` (`regular_session`, `extended_23h`) appended (a MINOR
+  the publisher auto-approves); `VOLUME_BASES`.
 - New recipe `market.catalog.catalog_intervals`: a catalogue's universe at a date, each member
   from its first priced session, ended only on evidence (`INTERVALS_SCHEMA`).
 - `docs/PUBLIC_API.md` (partial: the names above and the store binding).

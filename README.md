@@ -121,6 +121,12 @@ benchmark ETF list: `catalog_code`, `valid_date` = date added, `valid_to` = date
 read latest, like the identifier mappings. `instrument_identifiers` 1.1.0 adds the identifier
 schemes `sec_series_id`, `sec_class_id` and `lei` (a MINOR the publisher approves by itself).
 
+`prices` 1.1.0 appends a nullable `volume_basis` (`regular_session` or `extended_23h`; null when
+unknown), also a MINOR the publisher approves by itself. Volumes of two bases do not compare:
+Massive counts a 23-hour day from 2026-12-07, a regular-session history does not. A consumer lags
+volume features at a basis change. Prices keep `known_at` = the session close, so a close is
+usable from the next session by default: an availability rule, not a shifted `known_at`.
+
 **Sources: declared, never enforced.** One install has one owner, and everything in the owner's
 base is readable by the owner: licences are the owner's responsibility, so the tools record them
 and never enforce them. A declaration is stored in the `sources` dataset (contract `sources`, one
