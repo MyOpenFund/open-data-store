@@ -5,6 +5,10 @@
 - A plain dataset name (`fundamentals`) reads the highest **published** major. Approving the next
   major, which comes before its first publish, no longer makes plain-name reads fail; the first
   batch of that major still makes it the one a plain name reads.
+- Database errors raised by the methods of `Store` after the attach (a catalogue connection that
+  drops) no longer carry the catalogue password: same exception type, text redacted, or withheld
+  when the password's end is uncertain, as for attach errors. Queries run directly on `Store.con`
+  are not covered.
 
 ## 0.5.0 (unreleased)
 

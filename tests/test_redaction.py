@@ -1,15 +1,22 @@
 """The catalogue password never reaches an error, a run report or the CLI output."""
 
+import dataclasses
+import inspect
 import json
+import os
+import traceback
 
 import duckdb
 import pytest
+from conftest import NOW, obs_rows
+from test_publisher import land
 
 from open_data_store.cli import main
 from open_data_store.config import StoreConfig
+from open_data_store.contracts.standard import ENTITY_OBSERVATIONS
 from open_data_store.lake import connect, redact_catalog, redact_secrets
-from open_data_store.publisher import publish_pending
-from open_data_store.reader import Store
+from open_data_store.publisher import approve_contract, publish_pending
+from open_data_store.reader import Recipe, Store
 
 SECRET = "S3CRETPW"
 
@@ -242,3 +249,150 @@ def test_connect_withholds_on_unknown_options_and_foreign_whitespace(tmp_path, c
 def test_redact_secrets_does_not_stop_at_foreign_whitespace(sep):
     out = redact_secrets(f"at host=h password=Zq7abc{sep}x=SECRETpw9 refused")
     assert "SECRETpw9" not in out and "Zq7abc" not in out
+
+
+# After the attach, DuckLake opens catalogue connections on demand: when the server has gone away,
+# any read echoes the whole connection string. Every public method of Store that reads is here.
+READS = {
+    "datasets": lambda s: s.datasets(),
+    "is_published": lambda s: s.is_published("entity_observations"),
+    "describe": lambda s: s.describe("entity_observations"),
+    "asof_sql": lambda s: s.asof_sql("entity_observations", NOW),
+    "read_asof": lambda s: s.read_asof("entity_observations", NOW),
+    "freshness": lambda s: s.freshness(),
+    "assemble": lambda s: s.assemble(
+        Recipe("r", "1.0.0", {"o": "entity_observations"}, "SELECT * FROM o"), NOW
+    ),
+}
+
+
+def test_every_public_reader_method_is_covered():
+    public = {n for n, _ in inspect.getmembers(Store, callable) if not n.startswith("_")}
+    assert public - {"open", "close"} == set(READS)  # open: connect; close: reads nothing
+
+
+def _assert_no_secret(exc: BaseException, *fragments: str) -> None:
+    assert exc.__cause__ is None and exc.__context__ is None  # the original is not reachable
+    shown = [str(exc), repr(exc), repr(exc.args), *traceback.format_exception(exc)]
+    for f in fragments:
+        assert not any(f in x for x in shown), f
+
+
+class _Dropped:
+    """A connection whose catalogue server went away: every call fails with the text DuckDB 2.0
+    gives on Postgres 16, chained to another error that carries it too."""
+
+    def __init__(self, conninfo):
+        self.text = (
+            "IO Error: Failed to query most recent snapshot for DuckLake: Unable to connect to "
+            f'Postgres at "{conninfo}": connection to server at "127.0.0.1", port 5432 failed: '
+            'FATAL:  database "lake" is not currently accepting connections\n\n\nLINE 1: SELECT * '
+            "FROM postgres_query('__ducklake_metadata_lake', 'SELECT snapshot_id..."
+        )
+
+    def cursor(self):
+        return self
+
+    def close(self):
+        pass
+
+    def execute(self, *a, **k):
+        raise duckdb.IOException(self.text) from RuntimeError(self.text)
+
+    sql = extract_statements = execute
+
+
+def _dropped_store(tmp_path, conninfo) -> Store:
+    s = Store.__new__(Store)
+    s.cfg = StoreConfig(data_root=tmp_path, catalog=f"postgres:{conninfo}")
+    s.con = _Dropped(conninfo)
+    return s
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize(
+    "conninfo",
+    [
+        "host=127.0.0.1 user=lake_reader password=S3CRETPW dbname=lake",
+        "host=127.0.0.1 user=lake_reader dbname=lake password=S3CRETPW",  # last
+        "host=127.0.0.1 user=lake_reader password = 'S3C RETPW' dbname=lake",  # space
+        "host=127.0.0.1 user=lake_reader password='S3C\\'RETPW' dbname=lake",  # escaped quote
+        "host=127.0.0.1 user=lake_reader password='S3C\\\\RETPW' dbname=lake",  # escaped backslash
+        'host=127.0.0.1 user=lake_reader password=S3C"RETPW dbname=lake',
+        "host=127.0.0.1 user=lake_reader password=S3C$&(.*)[RETPW dbname=lake",  # regex characters
+        "host=127.0.0.1 user=lake_reader password=S3Cé€RETPW dbname=lake",
+        "host=127.0.0.1 user=lake_reader sslpassword=S3CRETPW dbname=lake",
+        "postgresql://lake_reader:S3CRETPW@127.0.0.1:5432/lake",
+        "postgres://:S3CRETPW@127.0.0.1:5432/lake",
+        "postgresql://lake_reader:S3C%40RET%2FPW@127.0.0.1:5432/lake",
+        "postgresql://lake_reader:S3C@RETPW@127.0.0.1:5432/lake",
+        "postgresql://lake_reader@127.0.0.1:5432/lake?password=S3CRETPW",
+        "postgresql://lake_reader@127.0.0.1:5432/lake?password=S3CRETPW&sslmode=disable",
+    ],
+)
+def test_reader_errors_after_a_drop_do_not_carry_the_password(tmp_path, conninfo, read):
+    with pytest.raises(duckdb.IOException) as ei:  # same type as the original
+        READS[read](_dropped_store(tmp_path, conninfo))
+    _assert_no_secret(ei.value, "S3C", "RET", "PW")
+    assert "not currently accepting connections" in str(ei.value)  # still a useful message
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize(
+    "conninfo",
+    [
+        "host=127.0.0.1 user=u password=ab",  # too short to redact
+        "host=127.0.0.1 user=u password=Zq7 SECRETpw9 dbname=lake",  # its end is uncertain
+        "postgresql://u@127.0.0.1:5432/lake?password=SECRETpw9",  # user too short to redact
+    ],
+)
+def test_reader_errors_are_withheld_when_unsure(tmp_path, conninfo, read):
+    with pytest.raises(duckdb.IOException, match="message withheld") as ei:
+        READS[read](_dropped_store(tmp_path, conninfo))
+    _assert_no_secret(ei.value, "password=ab", "Zq7", "SECRETpw9")
+
+
+def test_reader_keeps_the_text_of_an_ordinary_error(approved):
+    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    assert publish_pending(approved, now=NOW).exit_code == 0
+    with Store.open(approved) as s:
+        with pytest.raises(duckdb.BinderException, match='column "nope" not found'):
+            s.read_asof("entity_observations", NOW, where="nope = 1")
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "conninfo",
+    [
+        "host={host} port={port} user={user} password=S3CRETPW dbname={db}",
+        "host={host} port={port} user={user} password='S3C\\'RET PW' dbname={db}",
+        "postgresql://{user}:S3CRETPW@{host}:{port}/{db}",
+        "postgresql://{user}:S3C%40RET%2FPW@{host}:{port}/{db}",
+        "postgresql://{user}@{host}:{port}/{db}?password=S3CRETPW",
+    ],
+)
+def test_reader_errors_after_a_real_drop_do_not_carry_the_password(pg_cfg, conninfo):
+    """The server refuses new connections and ends the open ones. Needs a Postgres that trusts
+    local users, as in CI: the password is made up."""
+    approve_contract(pg_cfg, ENTITY_OBSERVATIONS, "test")
+    land(pg_cfg, ENTITY_OBSERVATIONS, [obs_rows()])
+    assert publish_pending(pg_cfg, now=NOW).exit_code == 0
+    dsn = os.environ["OPEN_DATA_STORE_TEST_PG"]
+    db = pg_cfg.catalog.rpartition("dbname=")[2]
+    at = dict(part.split("=", 1) for part in dsn.split())
+    conninfo = conninfo.format(**{"port": "5432", **at, "db": db})
+    with Store.open(dataclasses.replace(pg_cfg, catalog=f"postgres:{conninfo}")) as s:
+        assert s.read_asof("entity_observations", NOW).num_rows == 1
+        admin = duckdb.connect()
+        admin.execute(f"INSTALL postgres; LOAD postgres; ATTACH '{dsn}' AS pg (TYPE postgres)")
+        for statement in (
+            f"ALTER DATABASE {db} ALLOW_CONNECTIONS false",
+            f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ''{db}''",
+        ):
+            admin.execute(f"CALL postgres_execute('pg', '{statement}', use_transaction=false)")
+        admin.close()
+        for name, read in READS.items():
+            with pytest.raises(duckdb.Error) as ei:
+                read(s)
+            _assert_no_secret(ei.value, "S3C", "RET", "PW")
+            assert "not currently accepting connections" in str(ei.value), name

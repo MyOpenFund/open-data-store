@@ -10,6 +10,9 @@ Security model: the lake is attached read-only, the session cannot touch files o
 attach databases or change its own settings, and every `where` or recipe must be ONE statement.
 `where` and recipe SQL are still trusted caller code: a server exposing this to untrusted input
 (the MCP) must pass structured filters, not free text.
+
+The database errors these methods raise never show the catalogue password (lake.redacted_errors).
+A query run directly on `Store.con` has no such protection.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import pyarrow.csv as pcsv
 import pyarrow.parquet as pq
 
 from open_data_store.config import StoreConfig
-from open_data_store.lake import LAKE, connect, qualified, quote_ident
+from open_data_store.lake import LAKE, connect, qualified, quote_ident, redacted_errors
 
 VIEW_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 XLSX_MAX_ROWS = 1_048_575  # Excel's sheet limit minus the header row
@@ -144,6 +147,7 @@ class Store:
             )
         return out
 
+    @redacted_errors
     def datasets(self) -> list[dict]:
         tables = {
             (s, t): n
@@ -185,11 +189,13 @@ class Store:
         )
         return {r[0] for r in rows}
 
+    @redacted_errors
     def is_published(self, dataset: str) -> bool:
         """True when the dataset is approved and its table exists (a first batch was published).
         Raises UnknownDataset for a dataset that is not approved."""
         return bool(self._table_columns(self._dataset(dataset)))
 
+    @redacted_errors
     def describe(self, dataset: str) -> dict:
         """Everything a caller (or an MCP tool listing) needs to query a dataset correctly."""
         d = self._dataset(dataset)
@@ -219,6 +225,7 @@ class Store:
             majors = [m for m in majors if self._table_columns(reg[(dataset, m)])] or majors
         return reg[(dataset, max(majors))]
 
+    @redacted_errors
     def asof_sql(
         self,
         dataset: str,
@@ -257,6 +264,7 @@ class Store:
         if len(con.extract_statements(sql)) != 1:
             raise ValueError("exactly one SQL statement expected")
 
+    @redacted_errors
     def read_asof(
         self,
         dataset: str,
@@ -324,6 +332,7 @@ class Store:
             con.close()
         return _stamp(t, as_of, snapshot)
 
+    @redacted_errors
     def freshness(self) -> dict:
         """When the store last changed: for servers that report data freshness."""
         n, last = (
@@ -333,6 +342,7 @@ class Store:
         )
         return {"last_published_at": last, "batches": int(n)}
 
+    @redacted_errors
     def assemble(
         self, recipe: Recipe, as_of: datetime | None = None, *, save: bool = False
     ) -> pa.Table:
