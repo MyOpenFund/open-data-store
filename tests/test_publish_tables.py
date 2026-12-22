@@ -131,3 +131,207 @@ def test_cli_tables_flag(cfg, monkeypatch, capsys):
     assert [p["contract"] for p in rep["published"]] == ["sources_v1"]
     assert rep["left_pending"] == {"entity_observations_v1": 1}
     assert len(_batches(cfg, "entity_observations_v1")) == 1
+
+
+# --- fact batches behind an identity batch left out by `tables` (review 2026-12-21 M3) ---
+
+APPLE = dict(subject_value="0000320193", id_value="HWUPKR0MPOU8FGXBT394", name="APPLE INC")
+
+
+@pytest.fixture
+def ident(cfg):
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FILINGS, FUNDAMENTALS
+
+    for c in (ENTITY_OBSERVATIONS, FUNDAMENTALS, FILINGS):
+        approve_contract(cfg, c, "test")
+    return cfg
+
+
+def _published_ids(rep):
+    return {p["batch_id"] for p in rep.published}
+
+
+def _pending_ids(cfg):
+    from open_data_store.publisher import publish as pub
+
+    return {p.name for p in pub._pending(cfg.landing)}
+
+
+def test_tables_defers_facts_whose_identity_batch_is_left_out(ident):
+    """The issuer's identity batch waits in landing/ and `tables` leaves it out: its facts are
+    deferred (left pending, exit 1), never quarantined as unknown_entity; a full run then
+    publishes both without any manual move."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+    from open_data_store.publisher.publish import IDENTITY_PENDING
+
+    obs = land(ident, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
+    fact = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert rep.quarantined == [] and rep.published == [], rep.to_json()
+    assert [e["batch_id"] for e in rep.errors] == [fact], rep.to_json()
+    assert rep.errors[0]["error"].startswith(IDENTITY_PENDING), rep.errors[0]["error"]
+    assert rep.errors[0]["error"].startswith("deferred:")
+    assert rep.exit_code == 1
+    assert rep.left_pending == {"entity_observations_v1": 1}
+    assert _pending_ids(ident) == {obs, fact}
+    rep = publish_pending(ident, now=NOW)
+    assert rep.exit_code == 0 and _published_ids(rep) == {obs, fact}, rep.to_json()
+
+
+def test_tables_defers_a_partial_batch_as_a_whole(ident):
+    """One fact batch, two issuers: one already published, one only in the identity batch left
+    out by `tables`. The whole batch is deferred: no row of it is inserted."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+    from open_data_store.publisher.publish import IDENTITY_PENDING
+
+    land(ident, ENTITY_OBSERVATIONS, [obs_rows()])  # Microsoft, published now
+    assert publish_pending(ident, now=NOW).exit_code == 0
+    land(ident, ENTITY_OBSERVATIONS, [obs_rows(**APPLE)])
+    mixed = land(
+        ident,
+        FUNDAMENTALS,
+        [
+            fund_row(),
+            fund_row(entity_value="0000320193", filing_ref="0000320193-25-000001"),
+        ],
+    ).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert rep.quarantined == [] and rep.published == [], rep.to_json()
+    assert [e["batch_id"] for e in rep.errors] == [mixed]
+    assert rep.errors[0]["error"].startswith(IDENTITY_PENDING)
+    assert rep.exit_code == 1 and rep.left_pending == {"entity_observations_v1": 1}
+    assert (
+        q(ident, "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'fundamentals_v3'")[0][0]
+        == 0
+    )  # nothing inserted: the fact table was never even created
+    rep = publish_pending(ident, now=NOW)
+    assert rep.exit_code == 0 and len(rep.published) == 2, rep.to_json()
+    assert _count(ident, "fundamentals_v3") == 2
+
+
+def test_tables_still_publishes_facts_whose_entities_are_known(ident):
+    """No over-deferral: with an identity batch left out by `tables`, a fact batch whose
+    entities are all known publishes."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+
+    land(ident, ENTITY_OBSERVATIONS, [obs_rows()])
+    assert publish_pending(ident, now=NOW).exit_code == 0
+    land(ident, ENTITY_OBSERVATIONS, [obs_rows(**APPLE)])
+    known = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert _published_ids(rep) == {known} and rep.errors == [], rep.to_json()
+    assert rep.exit_code == 0 and rep.left_pending == {"entity_observations_v1": 1}
+
+
+def test_tables_deferral_never_hides_an_orphan_forever(ident):
+    """A real orphan is deferred while an unrelated identity batch is left out by `tables`;
+    the first run that includes the identity table quarantines it as unknown_entity."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+
+    obs = land(ident, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
+    orphan = land(ident, FUNDAMENTALS, [fund_row(entity_value="0000000001")]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert [e["batch_id"] for e in rep.errors] == [orphan] and rep.quarantined == []
+    assert rep.exit_code == 1
+    rep = publish_pending(ident, now=NOW)
+    assert _published_ids(rep) == {obs}, rep.to_json()
+    assert [x["batch_id"] for x in rep.quarantined] == [orphan]
+    assert rep.quarantined[0]["reasons"] == ["unknown_entity:1"] and rep.exit_code == 3
+
+
+def test_tables_quarantines_an_orphan_when_no_identity_batch_is_left_out(ident):
+    """The identity table left out by `tables` holds only a .tmp- dir (a write in progress, not
+    a batch): nothing defers, an orphan is quarantined as before."""
+    from conftest import fund_row
+
+    from open_data_store.contracts.standard import FUNDAMENTALS
+
+    (ident.landing / "entity_observations_v1" / ".tmp-abc").mkdir(parents=True)
+    orphan = land(ident, FUNDAMENTALS, [fund_row(entity_value="0000000001")]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert [x["batch_id"] for x in rep.quarantined] == [orphan], rep.to_json()
+    assert rep.quarantined[0]["reasons"] == ["unknown_entity:1"]
+    assert rep.errors == [] and rep.exit_code == 3 and rep.left_pending == {}
+
+
+def test_tables_selecting_identity_still_quarantines_an_orphan(ident):
+    """Reverse guard: `tables` selects the identity table and the fact table, the identity batch
+    publishes, so an orphan is quarantined as in a full run."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+
+    obs = land(ident, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
+    fact = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    orphan = land(ident, FUNDAMENTALS, [fund_row(entity_value="0000000001")]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["entity_observations_v1", "fundamentals_v3"])
+    assert _published_ids(rep) == {obs, fact}, rep.to_json()
+    assert [x["batch_id"] for x in rep.quarantined] == [orphan]
+    assert rep.errors == [] and rep.exit_code == 3 and rep.left_pending == {}
+
+
+def test_tables_with_a_failing_identity_batch_defers_as_before(ident, monkeypatch):
+    """Transient database error on the selected identity batch: its facts are deferred with the
+    unchanged DEFERRED message (the in-run failure wins); the rerun publishes all of them."""
+    from conftest import filing_row, fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FILINGS, FUNDAMENTALS
+    from open_data_store.publisher import publish as pub
+
+    ids = {
+        land(ident, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id,
+        land(ident, FUNDAMENTALS, [fund_row()]).batch_id,
+        land(ident, FILINGS, [filing_row()]).batch_id,
+    }
+    real_schema = pub._schema
+    monkeypatch.setattr(
+        pub, "_schema", lambda c: "no_such_schema" if c.resolves_entities else real_schema(c)
+    )
+    tables = ["entity_observations_v1", "fundamentals_v3", "filings_v1"]
+    rep = publish_pending(ident, now=NOW, tables=tables)
+    assert rep.quarantined == [] and rep.published == [], rep.to_json()
+    deferred = [e for e in rep.errors if e["error"] == pub.DEFERRED]
+    assert len(deferred) == 2 and rep.exit_code == 1, rep.to_json()
+    assert _pending_ids(ident) == ids
+    monkeypatch.undo()
+    rep = publish_pending(ident, now=NOW, tables=tables)
+    assert rep.exit_code == 0 and _published_ids(rep) == ids, rep.to_json()
+
+
+def test_facts_behind_an_identity_batch_of_an_uninstalled_major_are_deferred(ident):
+    """An identity batch of a major no installed package declares (entity_observations v2 on a
+    publisher with only v1) stays in landing as unknown_contract; the facts that may need its
+    entities are deferred in a full run, not quarantined as unknown_entity."""
+    import shutil
+
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+    from open_data_store.publisher import publish as pub
+
+    v1 = land(ident, ENTITY_OBSERVATIONS, [obs_rows()])
+    src = ident.landing / "entity_observations_v1" / v1.batch_id
+    dst = ident.landing / "entity_observations_v2" / v1.batch_id
+    dst.parent.mkdir()
+    shutil.move(src, dst)
+    from open_data_store.writer.batch import MANIFEST
+
+    manifest = dst / MANIFEST
+    m = json.loads(manifest.read_text())
+    m["contract_version"] = "2.0.0"
+    manifest.write_text(json.dumps(m))
+    fact = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    rep = publish_pending(ident, now=NOW)
+    assert rep.quarantined == [] and rep.published == [], rep.to_json()
+    errors = {e["batch_id"]: e["error"] for e in rep.errors}
+    assert errors[v1.batch_id].startswith("unknown_contract:entity_observations_v2")
+    assert errors[fact] == pub.DEFERRED and rep.exit_code == 1
+    assert _pending_ids(ident) == {v1.batch_id, fact}
