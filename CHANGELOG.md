@@ -10,8 +10,8 @@
   The first run that includes the identity table publishes them, or quarantines the real orphans.
 - An identity batch left in `landing/` as `unknown_contract` (a major no installed package
   declares) now defers the fact batches with an unresolved entity, like an identity batch that
-  failed on infrastructure, instead of letting them be quarantined as `unknown_entity`.
-
+  failed on infrastructure, instead of letting them be quarantined as `unknown_entity`. An
+  obsolete one therefore defers real orphans on every run until it is moved out by hand.
 - A plain dataset name (`fundamentals`) reads the highest **published** major. Approving the next
   major, which comes before its first publish, no longer makes plain-name reads fail; the first
   batch of that major still makes it the one a plain name reads.

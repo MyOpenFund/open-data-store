@@ -363,6 +363,12 @@ def _left_pending(landing: Path, tables: Collection[str] | None) -> dict[str, in
     return {name: n for name, n in left.items() if n}
 
 
+def _contract_name(table: str) -> str:
+    """Contract name of a landing directory: `entity_observations_v2` → `entity_observations`."""
+    m = re.fullmatch(r"(.+)_v[0-9]+", table)
+    return m.group(1) if m else table
+
+
 def _read_manifest(path: Path) -> dict | None:
     try:
         m = json.loads((path / MANIFEST).read_text())
@@ -460,7 +466,6 @@ class _Run:
         self.resolving, self.single_valued, self.now = resolving_schemes, single_valued_schemes, now
         self.links = load_links(con)
         self.identity = {c.name for c in contracts.values() if c.resolves_entities}
-        self.identity_tables = {c.table_name for c in contracts.values() if c.resolves_entities}
         # declarations are published before the facts that need them (like identity batches)
         self.first = self.identity | {SOURCES.name}
         # Set once an identity batch fails on infrastructure, or is left pending because no
@@ -495,12 +500,14 @@ class _Run:
                     self.sources_failed = True
 
     def _identity_left_out(self) -> bool:
-        """True when `tables` leaves out an identity table that holds a batch (same counting
-        rules as left_pending). Read at check time, so a batch landed during the run counts."""
+        """True when `tables` leaves out a landing table of an identity contract that holds a batch
+        (same counting rules as left_pending). Matched by contract name, any major, so a major no
+        installed package declares counts too. Read at check time: a batch landed during the run
+        counts."""
         if self.tables is None:
             return False
         left = _left_pending(self.cfg.landing, self.tables)
-        return any(name in self.identity_tables for name in left)
+        return any(_contract_name(table) in self.identity for table in left)
 
     def _declared_sources(self) -> set[str]:
         """source_code values of the published sources table (any vintage), read at check time

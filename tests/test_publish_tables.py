@@ -280,7 +280,7 @@ def test_tables_selecting_identity_still_quarantines_an_orphan(ident):
 
 def test_tables_with_a_failing_identity_batch_defers_as_before(ident, monkeypatch):
     """Transient database error on the selected identity batch: its facts are deferred with the
-    unchanged DEFERRED message (the in-run failure wins); the rerun publishes all of them."""
+    unchanged DEFERRED message; the rerun publishes all of them."""
     from conftest import filing_row, fund_row, obs_rows
 
     from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FILINGS, FUNDAMENTALS
@@ -335,3 +335,72 @@ def test_facts_behind_an_identity_batch_of_an_uninstalled_major_are_deferred(ide
     assert errors[v1.batch_id].startswith("unknown_contract:entity_observations_v2")
     assert errors[fact] == pub.DEFERRED and rep.exit_code == 1
     assert _pending_ids(ident) == {v1.batch_id, fact}
+
+
+def _move_to_v2(cfg, batch_id):
+    """Turn a landed entity_observations v1 batch into a v2 one (a major nobody installed)."""
+    import shutil
+
+    from open_data_store.writer.batch import MANIFEST
+
+    src = cfg.landing / "entity_observations_v1" / batch_id
+    dst = cfg.landing / "entity_observations_v2" / batch_id
+    dst.parent.mkdir(exist_ok=True)
+    shutil.move(src, dst)
+    m = json.loads((dst / MANIFEST).read_text())
+    m["contract_version"] = "2.0.0"
+    (dst / MANIFEST).write_text(json.dumps(m))
+
+
+def test_tables_defers_facts_behind_a_left_out_identity_batch_of_an_uninstalled_major(ident):
+    """The issuer's identity batch is in landing/entity_observations_v2 (only v1 installed) and
+    `--tables` cannot even name it: the facts are deferred, as in a full run."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+    from open_data_store.publisher.publish import IDENTITY_PENDING
+
+    _move_to_v2(ident, land(ident, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id)
+    fact = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert rep.quarantined == [] and [e["batch_id"] for e in rep.errors] == [fact], rep.to_json()
+    assert rep.errors[0]["error"].startswith(IDENTITY_PENDING) and rep.exit_code == 1
+    assert rep.left_pending == {"entity_observations_v2": 1}
+
+
+def test_an_in_run_identity_failure_wins_over_a_left_out_identity_table(ident, monkeypatch):
+    """Both reasons hold (the selected identity batch fails on infrastructure and `--tables`
+    leaves out another identity table holding a batch): the message is DEFERRED."""
+    from conftest import fund_row, obs_rows
+
+    from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
+    from open_data_store.publisher import publish as pub
+
+    _move_to_v2(ident, land(ident, ENTITY_OBSERVATIONS, [obs_rows(**APPLE)]).batch_id)
+    land(ident, ENTITY_OBSERVATIONS, [obs_rows()])
+    fact = land(ident, FUNDAMENTALS, [fund_row()]).batch_id
+    real_schema = pub._schema
+    monkeypatch.setattr(
+        pub, "_schema", lambda c: "no_such_schema" if c.resolves_entities else real_schema(c)
+    )
+    rep = publish_pending(ident, now=NOW, tables=["entity_observations_v1", "fundamentals_v3"])
+    errors = {e["batch_id"]: e["error"] for e in rep.errors}
+    assert errors[fact] == pub.DEFERRED and rep.quarantined == [], rep.to_json()
+    assert rep.left_pending == {"entity_observations_v2": 1}
+
+
+def test_tables_a_malformed_dir_in_a_left_out_identity_table_also_defers(ident):
+    """Conservative by design: a batch dir with a bad name in a left-out identity table counts
+    as a pending identity batch, so an orphan is deferred, never lost; the full run then
+    quarantines both."""
+    from conftest import fund_row
+
+    from open_data_store.contracts.standard import FUNDAMENTALS
+
+    (ident.landing / "entity_observations_v1" / "not-a-batch-id").mkdir(parents=True)
+    orphan = land(ident, FUNDAMENTALS, [fund_row(entity_value="0000000001")]).batch_id
+    rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
+    assert [e["batch_id"] for e in rep.errors] == [orphan] and rep.quarantined == []
+    rep = publish_pending(ident, now=NOW)
+    assert {x["batch_id"] for x in rep.quarantined} == {orphan, "not-a-batch-id"}, rep.to_json()
+    assert rep.exit_code == 3
