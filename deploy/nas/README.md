@@ -50,6 +50,13 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
 4. To publish again, put new batches in `landing/` and start the stack again. The market-data
    job publishes the market tables itself (`publish --tables`); this stack's `publish` still
    publishes everything else left in `landing/`.
+5. Before moving `OPEN_DATA_STORE_REF` to a release with a new MINOR of a contract
+   (`docs/MIGRATION.md` names them): the new publisher quarantines the batches written under the
+   earlier version. So stop the producers, start the stack until `landing/` holds no batch (move
+   out what cannot publish), and dump the catalogue (`docker compose run --rm backup`). Then move
+   `OPEN_DATA_STORE_REF` and the producers' open-data-store together. If a batch was quarantined
+   all the same (`batch_written_with_other_contract_definition`), have the upgraded producer emit
+   its rows again; rows already published are skipped.
 
 Producers on the same machine write into `<OPEN_DATA_STORE_HOST_DIR>/landing`. Producers elsewhere
 write to a local landing and copy it with `push_landing.py SRC DEST` (for example to an SMB mount):
@@ -81,9 +88,16 @@ docker compose run --rm backup sh -c 'pg_restore --exit-on-error -d "$PGDATABASE
 ```
 
 then republish the batches of `landing/_published/` newer than the dump (move them back into
-`landing/<table>/`), and start the stack. Without any dump, the store can be rebuilt by
-publishing all of `landing/_published/` again. Include the `sources` batches
+`landing/<table>/`), and start the stack. Include the `sources` batches
 (`landing/_published/sources_v1/`): market batches publish only once their codes are declared,
 and a run publishes the `sources` batches first.
+
+Restore a dump rather than rebuild the store from `landing/_published/`: the publisher quarantines
+every batch written under an earlier version of its contract (all `prices` and
+`instrument_identifiers` batches from before 0.5.0), and their rows are then missing from the
+rebuilt store. The same holds for such batches newer than the dump. Without any dump, first
+publish the older batches alone with an open-data-store commit that has their contract version
+(`contract_version` in each `batch.json`), then move `OPEN_DATA_STORE_REF` forward and publish the
+rest.
 
 `roles.sql` is the same SQL as `init`, for a store on a Postgres you already run.
