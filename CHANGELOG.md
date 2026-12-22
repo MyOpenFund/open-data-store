@@ -2,6 +2,16 @@
 
 ## Unreleased (after 0.5.0)
 
+- `publish --tables` no longer quarantines fact batches whose entities may be in an identity batch
+  the run leaves out: with an identity table outside `--tables` still holding a batch, a fact
+  batch with an unresolved entity stays in `landing/`, reported under `errors` as
+  `deferred: an identity batch is pending outside --tables; unknown_entity:<n>`. Such a run now
+  exits 1 (deferral) where it exited 3 (quarantine), and no batch has to be moved back by hand.
+  The first run that includes the identity table publishes them, or quarantines the real orphans.
+- An identity batch left in `landing/` as `unknown_contract` (a major no installed package
+  declares) now defers the fact batches with an unresolved entity, like an identity batch that
+  failed on infrastructure, instead of letting them be quarantined as `unknown_entity`. An
+  obsolete one therefore defers real orphans on every run until it is moved out by hand.
 - A plain dataset name (`fundamentals`) reads the highest **published** major. Approving the next
   major, which comes before its first publish, no longer makes plain-name reads fail; the first
   batch of that major still makes it the one a plain name reads.

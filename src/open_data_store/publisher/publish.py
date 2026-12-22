@@ -50,6 +50,9 @@ EXIT_OK, EXIT_FATAL, EXIT_DEGRADED = 0, 1, 3  # silent-failure doctrine
 BATCH_ID_RE = re.compile(r"[0-9a-f]{32}")
 LOCK = ".publisher.lock"
 DEFERRED = "deferred: an identity batch failed in this run"
+# A fact batch with unknown entities while `tables` leaves out an identity table holding batches:
+# its entities may be in one of them, so it waits for a run that includes the identity table.
+IDENTITY_PENDING = "deferred: an identity batch is pending outside --tables"
 # A market batch whose source_code is undeclared because a sources batch failed in this run.
 SOURCES_DEFERRED = "deferred: sources batch failed in this run"
 MANIFEST_KEYS = (
@@ -80,9 +83,9 @@ class PublishReport:
     skipped_rows: int = 0  # audited rows already published with identical values
     quarantined: list[dict] = field(default_factory=list)
     # infrastructure failures on one batch, fact batches deferred behind a failed identity batch
-    # (error text starting with "deferred:"), batches of an undeclared source
-    # ("undeclared_source:") or of a contract no installed package declares ("unknown_contract:");
-    # all of them stay in landing/ for a rerun
+    # or an identity batch that `tables` leaves out (error text starting with "deferred:"),
+    # batches of an undeclared source ("undeclared_source:") or of a contract no installed
+    # package declares ("unknown_contract:"); all of them stay in landing/ for a rerun
     errors: list[dict] = field(default_factory=list)
     # batches per landing table not selected by `tables`; {} when every table was selected
     left_pending: dict[str, int] = field(default_factory=dict)
@@ -360,6 +363,12 @@ def _left_pending(landing: Path, tables: Collection[str] | None) -> dict[str, in
     return {name: n for name, n in left.items() if n}
 
 
+def _contract_name(table: str) -> str:
+    """Contract name of a landing directory: `entity_observations_v2` → `entity_observations`."""
+    m = re.fullmatch(r"(.+)_v[0-9]+", table)
+    return m.group(1) if m else table
+
+
 def _read_manifest(path: Path) -> dict | None:
     try:
         m = json.loads((path / MANIFEST).read_text())
@@ -459,8 +468,9 @@ class _Run:
         self.identity = {c.name for c in contracts.values() if c.resolves_entities}
         # declarations are published before the facts that need them (like identity batches)
         self.first = self.identity | {SOURCES.name}
-        # Set once an identity batch fails on infrastructure: the entities it carried are unknown
-        # for the rest of the run, so an unresolved fact batch is deferred, not quarantined.
+        # Set once an identity batch fails on infrastructure, or is left pending because no
+        # installed package declares its major: the entities it carried are unknown for the rest
+        # of the run, so an unresolved fact batch is deferred, not quarantined.
         self.identity_failed = False
         # Same for a sources batch: the declarations it carried are unknown for the rest of the run.
         self.sources_failed = False
@@ -488,6 +498,16 @@ class _Run:
                     self.identity_failed = True
                 if m["contract"] == SOURCES.name:
                     self.sources_failed = True
+
+    def _identity_left_out(self) -> bool:
+        """True when `tables` leaves out a landing table of an identity contract that holds a batch
+        (same counting rules as left_pending). Matched by contract name, any major, so a major no
+        installed package declares counts too. Read at check time: a batch landed during the run
+        counts."""
+        if self.tables is None:
+            return False
+        left = _left_pending(self.cfg.landing, self.tables)
+        return any(_contract_name(table) in self.identity for table in left)
 
     def _declared_sources(self) -> set[str]:
         """source_code values of the published sources table (any vintage), read at check time
@@ -518,6 +538,8 @@ class _Run:
             # (e.g. the NAS stack before OPEN_DATA_STORE_EXTRA_PACKAGES lists it): the batch is
             # left in landing/ with an error, as for an undeclared source, never quarantined; a
             # later run with the package installed publishes it.
+            if m["contract"] in self.identity:  # its entities stay unknown: defer their facts
+                self.identity_failed = True
             self.rep.errors.append(
                 {
                     "batch_id": bid,
@@ -581,6 +603,11 @@ class _Run:
             if missing and self.identity_failed:  # its entities may be in the failed batch
                 self.rep.errors.append({"batch_id": bid, "error": DEFERRED})
                 return None  # left pending: the rerun audits it again
+            if missing and self._identity_left_out():  # or in one this run does not publish
+                self.rep.errors.append(
+                    {"batch_id": bid, "error": f"{IDENTITY_PENDING}; unknown_entity:{missing}"}
+                )
+                return None
             if missing:
                 return self.quarantine(path, m, [f"unknown_entity:{missing}"])
         else:
