@@ -41,7 +41,7 @@ class UnknownDataset(KeyError):
 class Recipe:
     """A derived dataset: inputs are read as of one date, then one DuckDB SQL statement.
 
-    inputs maps a view name used in sql to a published dataset name (latest major unless
+    inputs maps a view name used in sql to a published dataset name (latest published major unless
     "name_vN" is given). "name:vintages" (or "name_vN:vintages") gives every row knowable at the
     date instead of the latest per key, for a recipe that compares a value with the one it
     replaced. Example:
@@ -213,6 +213,10 @@ class Store:
         majors = [k[1] for k in reg if k[0] == dataset]
         if not majors:
             raise UnknownDataset(f"unknown dataset {dataset!r}")
+        if len(majors) > 1:
+            # A major is approved before its first publish: until then it has no table, and must not
+            # hide the published one.
+            majors = [m for m in majors if self._table_columns(reg[(dataset, m)])] or majors
         return reg[(dataset, max(majors))]
 
     def asof_sql(

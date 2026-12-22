@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (after 0.5.0)
+
+- A plain dataset name (`fundamentals`) reads the highest **published** major. Approving the next
+  major, which comes before its first publish, no longer makes plain-name reads fail; the first
+  batch of that major still makes it the one a plain name reads.
+
 ## 0.5.0 (unreleased)
 
 - New standard contracts `instrument_profiles` (what an instrument is: type, legal form, asset
