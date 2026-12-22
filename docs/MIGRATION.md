@@ -90,15 +90,31 @@ Operators (for example the NAS stack): set `OPEN_DATA_STORE_REF` to the 0.5.0 re
 `instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE` (with
 `OPEN_DATA_STORE_APPROVED_BY`) and redeploy. `instrument_identifiers` 1.1.0 is a vocabulary MINOR
 of 1.0.0 (three identifier schemes appended): the publisher approves it by itself on the first
-batch (`auto-minor` in the run report); batches written by an older producer still publish. `prices` 1.1.0
+batch written under it (`auto-minor` in the run report). `prices` 1.1.0
 (nullable `volume_basis` appended) is the same kind of MINOR: approved by itself, and a table
 published under 1.0.0 reads with `volume_basis` null. The other market contracts keep their
 fingerprints and approvals.
 
+**Batches written before 0.5.0.** A publisher accepts only batches written under exactly its own
+version of a contract. A 0.5.0 publisher therefore quarantines every `prices` and
+`instrument_identifiers` batch written under 1.0.0 (`batch_written_with_other_contract_definition`,
+exit 3): those still in `landing/` at the upgrade, and those moved back from `landing/_published/`
+to rebuild a store. Rows already published stay readable. So:
+
+1. Before the upgrade, stop the producers and publish `landing/` with the old version until it is
+   empty (move out of it what cannot publish), then dump the catalogue.
+2. Upgrade the producers together with the store.
+3. To recover a lost catalogue, restore a dump; do not rebuild from `landing/_published/`
+   (`deploy/nas/README.md`, restore).
+
+If such a batch was quarantined, its rows are not in the store: have the upgraded producer emit
+them again (rows already published are skipped).
+
 **Producers:** a producer that builds `prices` rows from `PRICES.schema` (for example
 `pa.Table.from_pylist(rows, schema=PRICES.schema)` with dict rows) must now give `volume_basis`
 (`None` when unknown), or pyarrow refuses the rows. market-data before 0.3.0 pins
-`open-data-store<0.5` and keeps writing 1.0.0 batches, which the store still publishes.
+`open-data-store<0.5` and keeps writing 1.0.0 batches, which a 0.5.0 publisher quarantines:
+upgrade it together with the store.
 
 ## 0.4.0: index calendar and dated changes
 

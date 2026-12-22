@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import date
 from decimal import Decimal
 
@@ -6,7 +7,7 @@ from conftest import NOW, fund_row, obs_rows, ts
 from test_publisher import land
 
 from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
-from open_data_store.publisher import publish_pending
+from open_data_store.publisher import approve_contract, publish_pending
 from open_data_store.reader import Recipe, Store, export
 
 
@@ -221,6 +222,45 @@ def test_unknown_dataset_or_major(store, name):
 
     with pytest.raises(UnknownDataset):
         store.read_asof(name)
+
+
+def _next_major(version):
+    return dataclasses.replace(FUNDAMENTALS, version=version)
+
+
+def test_plain_name_reads_the_highest_published_major(store, approved):
+    """Approving the next major, which comes before its first publish, does not break the reads
+    of the published one."""
+    import duckdb
+
+    before = store.read_asof("fundamentals", NOW).sort_by("source_code")
+    store.close()
+    v4 = _next_major("4.0.0")
+    approve_contract(approved, v4, "test")
+    approve_contract(approved, _next_major("5.0.0"), "test")
+    count = Recipe("n", "1.0.0", {"f": "fundamentals"}, "SELECT count(*) AS n FROM f")
+    with Store.open(approved) as s:
+        assert s.read_asof("fundamentals", NOW).sort_by("source_code").equals(before)
+        assert s.is_published("fundamentals")
+        assert s.describe("fundamentals")["major"] == 3 and s.describe("fundamentals")["columns"]
+        assert s.assemble(count, NOW).to_pylist() == [{"n": 2}]
+        # a major asked for by name is that major, published or not
+        assert not s.is_published("fundamentals_v4")
+        with pytest.raises(duckdb.CatalogException):
+            s.read_asof("fundamentals_v4", NOW)
+    land(approved, v4, [fund_row()], run_id="v4")
+    rep = publish_pending(approved, now=NOW, contracts={("fundamentals", 4): v4})
+    assert rep.exit_code == 0, rep.to_json()
+    with Store.open(approved) as s:
+        assert s.describe("fundamentals")["major"] == 4  # 5 is still only approved
+        assert s.describe("fundamentals_v3")["major"] == 3
+
+
+def test_plain_name_with_no_published_major_is_the_highest_approved(approved):
+    approve_contract(approved, _next_major("4.0.0"), "test")
+    with Store.open(approved) as s:
+        assert not s.is_published("fundamentals")
+        assert s.describe("fundamentals")["major"] == 4
 
 
 def test_bool_snapshot_rejected(store):

@@ -7,13 +7,17 @@ from decimal import Decimal
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from conftest import NOW, fund_row, obs_rows, table, ts
+from conftest import NOW, fund_row, identifier_row, obs_rows, price_row, table, ts
+from test_market_contracts import MARKET_FINGERPRINTS_V1, MARKET_ID_SCHEMES_V1_0
 
 from open_data_store.contracts.base import Column, Contract
 from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
 from open_data_store.contracts.standard._common import BITEMPORAL_COLUMNS
+from open_data_store.contracts.standard.market import INSTRUMENT_IDENTIFIERS, PRICES
+from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.lake import connect
 from open_data_store.publisher import ApprovalRefused, approve_contract, publish_pending
+from open_data_store.reader import Store
 from open_data_store.writer import write_batch
 from open_data_store.writer.batch import file_sha256
 
@@ -1615,3 +1619,76 @@ def test_batch_of_unknown_contract_stays_pending(approved):
     assert ref.path.is_dir()
     rep = publish_pending(approved, now=NOW)
     assert [p["batch_id"] for p in rep.published] == [ref.batch_id] and not rep.errors
+
+
+# --- batches of an earlier MINOR ------------------------------------------------------------------
+# docs/MIGRATION.md (0.5.0) and deploy/nas/README.md (upgrade, restore) tell operators what these
+# two tests pin: if one of them has to change, so do the documents.
+
+OF_A_CHANGED_CONTRACT = pytest.mark.parametrize(
+    ("contract", "rows"),
+    [
+        (PRICES, [price_row(), price_row(source_symbol="MSFT")]),
+        (INSTRUMENT_IDENTIFIERS, [identifier_row(), identifier_row(id_value="srcx:TOKB")]),
+    ],
+    ids=["prices", "instrument_identifiers"],
+)
+
+
+def _released_1_0(contract):
+    """The definition open-data-store 0.4.1 shipped."""
+    cols = {
+        "prices": PRICES.columns[:-1],
+        "instrument_identifiers": tuple(
+            dataclasses.replace(c, allowed=MARKET_ID_SCHEMES_V1_0) if c.name == "id_scheme" else c
+            for c in INSTRUMENT_IDENTIFIERS.columns
+        ),
+    }[contract.name]
+    old = dataclasses.replace(contract, version="1.0.0", columns=cols)
+    assert old.fingerprint() == MARKET_FINGERPRINTS_V1[contract.name]
+    return old
+
+
+def _published_under_1_0(cfg, contract, row):
+    """A store whose sources and first batch were published by the earlier version."""
+    old = _released_1_0(contract)
+    approve_contract(cfg, old, "test")
+    declare(cfg, row["source_code"])
+    ref = land(cfg, old, [row])
+    earlier = {(c.name, c.major): c for c in (old, SOURCES)}
+    assert publish_pending(cfg, now=NOW, contracts=earlier).exit_code == 0
+    return old, ref.batch_id
+
+
+def _quarantined(rep):
+    return {q["batch_id"]: q["reasons"] for q in rep.quarantined}
+
+
+@OF_A_CHANGED_CONTRACT
+def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows):
+    old, _ = _published_under_1_0(cfg, contract, rows[0])
+    pending = land(cfg, old, [rows[1]])
+    rep = publish_pending(cfg, now=NOW)  # the upgraded publisher
+    assert rep.exit_code == 3 and not rep.published
+    assert _quarantined(rep) == {pending.batch_id: ["batch_written_with_other_contract_definition"]}
+    with Store.open(cfg) as s:
+        assert s.read_asof(contract.name, NOW).num_rows == 1  # published before: still readable
+    land(cfg, contract, rows)  # the way out: the upgraded producer emits its rows again
+    rep = publish_pending(cfg, now=NOW)
+    assert rep.exit_code == 0
+    assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(1, 1)]
+
+
+@OF_A_CHANGED_CONTRACT
+def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(cfg, contract, rows):
+    _, batch_id = _published_under_1_0(cfg, contract, rows[0])
+    rebuilt = dataclasses.replace(cfg, catalog=cfg.catalog + ".new")  # an empty catalogue
+    for table_dir in (cfg.landing / "_published").iterdir():
+        for batch in table_dir.iterdir():
+            shutil.move(batch, cfg.landing / table_dir.name / batch.name)
+    for c in (contract, SOURCES):
+        approve_contract(rebuilt, c, "test")
+    rep = publish_pending(rebuilt, now=NOW)
+    assert rep.exit_code == 3
+    assert [p["contract"] for p in rep.published] == ["sources_v1"]
+    assert _quarantined(rep) == {batch_id: ["batch_written_with_other_contract_definition"]}

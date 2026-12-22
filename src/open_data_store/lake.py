@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections.abc import Iterator
@@ -178,6 +179,27 @@ def redact_catalog(text: str, catalog: str) -> str | None:
     for x in sorted(parts, key=len, reverse=True):
         text = text.replace(x, "***")
     return redact_secrets(text)
+
+
+def redacted_errors(method):
+    """Decorator for a method of an object whose `cfg` is a StoreConfig: a duckdb.Error it raises
+    keeps its type, but its text goes through redact_catalog and is withheld when unsure. `connect`
+    covers the attach only: DuckLake opens catalogue connections on demand after it, and one that
+    fails (server restarted, network gone) echoes the whole connection string."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except duckdb.Error as exc:
+            text = redact_catalog(str(exc), self.cfg.catalog)
+            if text is None:
+                text = f"{type(exc).__name__}; message withheld because it may contain credentials"
+            failed = type(exc)(text)
+        # Outside the except block, as in connect: the original error is not chained.
+        raise failed
+
+    return wrapper
 
 
 def connect(cfg: StoreConfig, *, read_only: bool) -> duckdb.DuckDBPyConnection:
