@@ -386,7 +386,8 @@ def test_an_in_run_identity_failure_wins_over_a_left_out_identity_table(ident, m
     rep = publish_pending(ident, now=NOW, tables=["entity_observations_v1", "fundamentals_v3"])
     errors = {e["batch_id"]: e["error"] for e in rep.errors}
     assert errors[fact] == pub.DEFERRED and rep.quarantined == [], rep.to_json()
-    assert rep.left_pending == {"entity_observations_v2": 1}
+    assert rep.left_pending == {"entity_observations_v2": 1} and rep.exit_code == 1
+    assert fact in _pending_ids(ident)
 
 
 def test_tables_a_malformed_dir_in_a_left_out_identity_table_also_defers(ident):
@@ -401,6 +402,7 @@ def test_tables_a_malformed_dir_in_a_left_out_identity_table_also_defers(ident):
     orphan = land(ident, FUNDAMENTALS, [fund_row(entity_value="0000000001")]).batch_id
     rep = publish_pending(ident, now=NOW, tables=["fundamentals_v3"])
     assert [e["batch_id"] for e in rep.errors] == [orphan] and rep.quarantined == []
+    assert rep.exit_code == 1 and rep.left_pending == {"entity_observations_v1": 1}
     rep = publish_pending(ident, now=NOW)
     assert {x["batch_id"] for x in rep.quarantined} == {orphan, "not-a-batch-id"}, rep.to_json()
     assert rep.exit_code == 3
