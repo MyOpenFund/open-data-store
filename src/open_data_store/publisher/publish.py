@@ -230,7 +230,9 @@ def _passes_on_null(check, columns: dict[str, str]) -> bool:
 
 
 def _arrow_type(name: str) -> pa.DataType:
-    """The Arrow type of a stored definition's type string (`str(pa type)`); null if unknown."""
+    """The Arrow type of a stored definition's type string (`str(pa type)`). Parametrised types
+    (timestamps with a zone, decimals) fall back to null: a check that cannot judge a null-typed
+    column then refuses the MINOR, the safe side (approve it by hand after review)."""
     try:
         return pa.type_for_alias(name)
     except (ValueError, KeyError):

@@ -304,12 +304,10 @@ def test_a_1_0_identity_batch_quarantined_at_the_upgrade_takes_its_facts_with_it
     """The identity cascade the migration note warns about: the 1.0.0 identity batch is
     quarantined, so the facts of the issuer it declares are quarantined as unknown_entity in the
     same run, not deferred. Draining landing/ before the upgrade avoids it."""
-    from conftest import fund_row as frow
-
     approve_contract(cfg, V1_0, "test")
     approve_contract(cfg, FUNDAMENTALS, "test")
     ident = land(cfg, V1_0, [obs_rows(**APPLE)])
-    fact = land(cfg, FUNDAMENTALS, [frow(entity_value="0000320193")])
+    fact = land(cfg, FUNDAMENTALS, [fund_row(entity_value="0000320193")])
     rep = publish_pending(cfg, now=NOW)
     reasons = {x["batch_id"]: x["reasons"] for x in rep.quarantined}
     assert reasons == {
