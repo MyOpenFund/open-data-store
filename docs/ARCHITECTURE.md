@@ -131,7 +131,10 @@ instead of the latest per key, for a recipe that compares a value with the one i
 * A contract version is publishable once approved (`open-data-store contracts approve NAME MAJOR`).
   A strictly additive MINOR (new nullable columns appended and/or new values appended after the
   existing ones of a column's non-empty vocabulary, everything else equal, higher version) is
-  auto-approved; a vocabulary cannot be created, narrowed, renamed or reordered in a MINOR. Any
+  auto-approved; a vocabulary cannot be created, narrowed, renamed or reordered in a MINOR. A
+  MINOR may also append row checks that read only the columns it appends (old rows hold NULL
+  there, so nothing published is judged again); a check on an existing column, or a removed or
+  reordered check, is not a MINOR. Any
   other change within a major is refused (`contract_fingerprint_mismatch`).
   The fingerprint covers columns, types, nullability, vocabularies, natural key, checks,
   partitioning, licence and the identity flag. Documentation is stored with the first approval

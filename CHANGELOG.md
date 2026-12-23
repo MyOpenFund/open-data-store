@@ -2,6 +2,13 @@
 
 ## Unreleased (after 0.5.0)
 
+- `entity_observations` 1.1.0 (MINOR): a nullable `sic` appended, the SEC SIC code as of
+  `valid_date`. A stated code is four ASCII digits, never `0000`; NULL = not stated (before the
+  producer's first fetch day, no code, or malformed at the source). The new row check `sic_code`
+  refuses an empty or malformed value. The MINOR rule now admits row checks appended in a MINOR when
+  they read only columns that MINOR appends. Migration: `docs/MIGRATION.md` (move producer pin and
+  store together; fill the codes with a fresh submissions fetch).
+
 - A per-batch error that is not a database error (an `OverflowError` on a bad value, say) no longer
   makes the whole run fatal: the batch's transaction is rolled back, the error is listed under
   `errors` with its batch id, the batch stays in `landing/`, and the other batches publish (exit 1).

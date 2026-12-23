@@ -5,7 +5,7 @@ from open_data_store.contracts.standard._common import BITEMPORAL_COLUMNS, ID_SC
 
 ENTITY_OBSERVATIONS = Contract(
     name="entity_observations",
-    version="1.0.0",
+    version="1.1.0",
     kind="fact",
     owner="open-data-store",
     licence="per-source; see source_code",
@@ -22,6 +22,14 @@ ENTITY_OBSERVATIONS = Contract(
         Column("name", pa.string()),
         Column("country", pa.string(), doc="ISO 3166-1 alpha-2."),
         *BITEMPORAL_COLUMNS,
+        # 1.1.0 (MINOR): appended after the common columns, nullable, checked by sic_code
+        Column(
+            "sic",
+            pa.string(),
+            doc="SEC Standard Industrial Classification code: four ASCII digits, never 0000. "
+            "NULL = not stated (before the producer's first fetch day, no code, or malformed at "
+            "the source), never 'no code'. Stated as of valid_date only.",
+        ),
     ),
     natural_key=(
         "subject_scheme",
@@ -33,4 +41,5 @@ ENTITY_OBSERVATIONS = Contract(
     ),
     entity_column_pair=("subject_scheme", "subject_value"),
     resolves_entities=True,
+    checks=("sic_code",),
 )

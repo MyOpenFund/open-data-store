@@ -26,7 +26,13 @@ import pyarrow.parquet as pq
 from open_data_store.config import StoreConfig
 from open_data_store.contracts.base import Contract
 from open_data_store.contracts.registry import discover_contracts
-from open_data_store.contracts.rules import RESERVED, BatchInvalid, conform, validate_contract
+from open_data_store.contracts.rules import (
+    RESERVED,
+    ROW_CHECKS,
+    BatchInvalid,
+    conform,
+    validate_contract,
+)
 from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.lake import (
     LAKE,
@@ -184,16 +190,28 @@ def _same_or_widened(old: list, new: list) -> bool:
 
 def _additive(old: dict, new: dict) -> bool:
     """MINOR rule (D6): everything else equal; new columns appended and nullable; an existing
-    non-empty vocabulary may gain values after its current ones (never removed/reordered)."""
-    if any(old.get(k) != new.get(k) for k in new if k not in ("columns", "docs")):
+    non-empty vocabulary may gain values after its current ones (never removed/reordered).
+    Row checks may be appended too, but only checks that read nothing but columns appended in
+    this MINOR: old rows hold NULL there, so no published row is judged again by a new rule."""
+    if any(old.get(k) != new.get(k) for k in new if k not in ("columns", "docs", "checks")):
         return False
     n = len(old["columns"])
     kept, added = new["columns"][:n], new["columns"][n:]
-    return (
+    if not (
         len(kept) == n
         and all(_same_or_widened(o, c) for o, c in zip(old["columns"], kept, strict=True))
         and all(c[2] for c in added)
-    )
+    ):
+        return False
+    old_checks, new_checks = list(old.get("checks") or []), list(new.get("checks") or [])
+    if new_checks[: len(old_checks)] != old_checks:
+        return False  # a check removed or reordered
+    appended = {c[0] for c in added}
+    for chk in new_checks[len(old_checks) :]:
+        needs = ROW_CHECKS.get(chk, ((None,), None))[0]
+        if not set(needs) <= appended:
+            return False  # an unknown check, or one reading a column the major already had
+    return True
 
 
 def _approval_state(con, c: Contract) -> str:

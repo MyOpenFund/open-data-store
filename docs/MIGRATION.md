@@ -80,6 +80,25 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## Next release: `entity_observations` 1.1.0 (`sic`)
+
+`entity_observations` 1.1.0 appends a nullable `sic` (the SEC SIC code, four ASCII digits, never
+`0000`; NULL = not stated) and the row check `sic_code` that refuses an empty or malformed code.
+It is an auto-MINOR: the publisher approves it by itself on the first batch, and a table published
+under 1.0.0 reads with `sic` NULL. A producer that does not know the column, building its table from
+the installed schema, writes NULL. company-corpus emits `sic` only when the installed contract
+declares it (company-corpus#48).
+
+**Move the producer pin and the store together**, as for every earlier MINOR (see "Batches written
+before 0.5.0" below). A batch written under 1.0.0 that meets a 1.1.0 publisher is quarantined
+(`batch_written_with_other_contract_definition`); so is a 1.1.0 batch met by a 1.0.0 publisher. The
+way out is the same: have the upgraded producer emit the rows again.
+
+**Filling the codes.** Re-publishing archives the store already holds does not write `sic` on
+rows already published at the same `known_at`: the run report lists them under
+`dropped_enrichments`. Fill the codes with a fresh submissions fetch, which adds one row per issuer
+at the fetch day: company-corpus `store-batches --refresh-submissions --write`.
+
 ## 0.5.0: instrument profiles and catalogues
 
 No migration for existing callers. `MarketInputs` gains `profiles` and `catalog_members`, optional

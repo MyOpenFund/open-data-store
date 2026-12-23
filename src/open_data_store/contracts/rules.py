@@ -169,6 +169,18 @@ def _check_calendar_session_order(t: pa.Table) -> list[str]:
 
 
 # name -> (columns the check needs, check)
+_SIC = re.compile(r"[0-9]{4}")
+
+
+def _check_sic_code(t: pa.Table) -> list[str]:
+    """A stated SIC is four ASCII digits, never 0000; NULL (not stated) passes. An empty or
+    padded string is refused rather than read as a code."""
+    bad = sum(
+        1 for v in t["sic"].to_pylist() if v is not None and (not _SIC.fullmatch(v) or v == "0000")
+    )
+    return [f"sic_malformed:{bad}"] if bad else []
+
+
 ROW_CHECKS = {
     "ocr_confidence": (
         ("extraction_method", "confidence", "source_doc_id", "source_page"),
@@ -180,6 +192,7 @@ ROW_CHECKS = {
         ("last_old_session", "valid_date"),
         _check_calendar_session_order,
     ),
+    "sic_code": (("sic",), _check_sic_code),
 }
 
 
