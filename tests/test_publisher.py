@@ -1772,7 +1772,8 @@ def test_dropped_enrichments_degrade_from_env(monkeypatch, tmp_path):
     monkeypatch.setenv("OPEN_DATA_STORE_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("OPEN_DATA_STORE_CATALOG", str(tmp_path / "m.ducklake"))
     assert StoreConfig.from_env().dropped_enrichments_degrade is False
-    for raw, want in (("1", True), ("true", True), ("0", False), ("false", False)):
+    cases = [("1", True), ("true", True), ("YES", True), ("0", False), ("false", False)]
+    for raw, want in [*cases, ("no", False), ("", False), ("  ", False)]:
         monkeypatch.setenv("OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE", raw)
         assert StoreConfig.from_env().dropped_enrichments_degrade is want
     monkeypatch.setenv("OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE", "maybe")
@@ -1789,7 +1790,7 @@ def test_a_non_database_error_on_one_batch_is_a_batch_error_not_fatal(approved, 
     landing/, and the other batches publish."""
     from open_data_store.publisher import publish as pub
 
-    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    obs = land(approved, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
     bad = land(approved, FUNDAMENTALS, [fund_row()]).batch_id
     good = land(approved, FUNDAMENTALS, [fund_row(original_tag="us-gaap:Cash")]).batch_id
     real = pub.conform
@@ -1807,7 +1808,7 @@ def test_a_non_database_error_on_one_batch_is_a_batch_error_not_fatal(approved, 
     assert rep.fatal is None, rep.to_json()
     assert [e["batch_id"] for e in rep.errors] == [bad]
     assert rep.errors[0]["error"] == "OverflowError: date value out of range"
-    assert {p["batch_id"] for p in rep.published} >= {good} and rep.exit_code == 1
+    assert {p["batch_id"] for p in rep.published} == {obs, good} and rep.exit_code == 1
     assert bad in {p.name for p in pub._pending(approved.landing)}
     monkeypatch.undo()
     rep = publish_pending(approved, now=NOW)
@@ -1859,3 +1860,57 @@ def test_an_error_inside_the_transaction_is_rolled_back_and_reported(approved, m
     assert q(approved, f"SELECT count(*) FROM lake.ref.batches WHERE batch_id = '{fact}'") == [(0,)]
     rep = publish_pending(approved, now=NOW)
     assert [p["batch_id"] for p in rep.published] == [fact] and rep.exit_code == 0
+
+
+def test_the_first_minor_batch_that_re_emits_reports_its_dropped_enrichments(approved):
+    """The table does not have the MINOR column yet (no batch has added it): the first batch
+    under the MINOR re-emits a published row with the column filled. It is reported, and a
+    batch of re-emitted rows only (nothing inserted, column never added) is reported too."""
+    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    land(approved, FUNDAMENTALS, [fund_row()])
+    publish_pending(approved, now=NOW)
+    only = land(approved, SEGMENTED, [fund_row(segment="Cloud")], run_id="r2").batch_id
+    rep = publish_pending(approved, now=NOW, contracts=SEGMENTED_REG)
+    assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(0, 1)], rep.to_json()
+    assert rep.dropped_enrichments == [
+        {"batch_id": only, "contract": "fundamentals_v3", "rows": 1, "columns": ["segment"]}
+    ]
+    mixed = land(
+        approved,
+        SEGMENTED,
+        [fund_row(segment="Cloud"), fund_row(original_tag="us-gaap:Cash", segment="Cloud")],
+        run_id="r3",
+    ).batch_id
+    rep = publish_pending(approved, now=NOW, contracts=SEGMENTED_REG)
+    assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(1, 1)], rep.to_json()
+    assert rep.dropped_enrichments == [
+        {"batch_id": mixed, "contract": "fundamentals_v3", "rows": 1, "columns": ["segment"]}
+    ]
+
+
+def test_a_failed_move_after_commit_is_reported_as_published_and_as_an_error(approved, monkeypatch):
+    """The batch is in the lake: it is listed as published (with its dropped enrichments) and
+    under errors with the move failure; its dependents are not deferred; the next run files the
+    left-over directory under _duplicates/ and adds no row."""
+    from open_data_store.publisher import publish as pub
+
+    obs = land(approved, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
+    fact = land(approved, FUNDAMENTALS, [fund_row()]).batch_id
+    real_move = pub._move
+
+    def move(src, root, bucket, *a, **k):
+        if bucket == "_published" and src.name == obs:
+            raise OSError("disk full")
+        return real_move(src, root, bucket, *a, **k)
+
+    monkeypatch.setattr(pub, "_move", move)
+    rep = publish_pending(approved, now=NOW)
+    monkeypatch.undo()
+    assert {p["batch_id"] for p in rep.published} == {obs, fact}, rep.to_json()
+    assert rep.errors == [
+        {"batch_id": obs, "error": f"{pub.PUBLISHED_MOVE_FAILED}: OSError: disk full"}
+    ]
+    assert rep.exit_code == 1 and rep.fatal is None
+    rep = publish_pending(approved, now=NOW)
+    assert rep.skipped_duplicates == [obs] and rep.published == [], rep.to_json()
+    assert q(approved, "SELECT count(*) FROM lake.ref.entity_identifiers")[0][0] >= 1

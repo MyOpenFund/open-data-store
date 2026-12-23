@@ -69,7 +69,7 @@ services:
         SQL
 
   install:
-    image: python:3.12-slim
+    image: ${OPEN_DATA_STORE_PYTHON_IMAGE:-python:3.12-slim}
     restart: "no"
     volumes:
       - venv:/opt/venv
@@ -113,7 +113,7 @@ services:
         mv "$$f.part" "$$f" && ls -l "$$f"
 
   publish:
-    image: python:3.12-slim
+    image: ${OPEN_DATA_STORE_PYTHON_IMAGE:-python:3.12-slim}
     restart: "no"
     depends_on:
       install:

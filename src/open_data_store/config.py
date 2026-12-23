@@ -38,7 +38,7 @@ class StoreConfig:
         published row holds as NULL, the value is not written (it needs a later known_at) and the
         run report lists it under `dropped_enrichments`. False (default): reported only, the exit
         code is unchanged, so a nightly full-history re-emission is not degraded. True: such a run
-        exits 3 (degraded), as the 2026-12-03 review asked.
+        exits 3 (degraded).
     """
 
     data_root: Path

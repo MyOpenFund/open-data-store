@@ -257,7 +257,8 @@ open-data-store publish --tables prices_v1 ...                      # only these
 quarantines failures in `landing/_quarantine/` with a `reason.json`, publishes the rest atomically
 (one DuckLake snapshot per batch, commit message = batch id) and writes a run report under
 `reports/publisher/`. A batch that hits an infrastructure error, or any other error while it is
-audited or published (its transaction is rolled back; listed under `errors`, exit 1),
+audited or published (its transaction is rolled back; listed under `errors`, exit 1; an error that
+recurs on every run, such as a bad value, needs the batch removed by hand),
 stays in `landing/` for the next run, and so do the fact batches behind a failed identity batch
 (or one left in `landing/` as `unknown_contract`, or one in a table `--tables` leaves out),
 instead of being quarantined as `unknown_entity`. Those deferrals are `errors` entries too (no
@@ -279,7 +280,10 @@ only where the published row holds a value (changing it is a conflict), and fill
 needs a later `known_at` to be recorded. Such a fill at the same `known_at` is not written: the report
 lists it under `dropped_enrichments` (`batch_id`, `contract`, `rows`, `columns`); the run exits 3 for
 it only with `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`, because a nightly full-history
-re-emission meets it on every run after the MINOR.
+re-emission meets it on every run after the MINOR (the same rows are listed again each night). A
+batch committed to the lake whose directory then fails to move to `_published/` is listed both as
+published and under `errors` (`published; move to _published/ failed: ...`); the next run files it
+under `_duplicates/`.
 
 ## Licence
 

@@ -53,6 +53,8 @@ DEFERRED = "deferred: an identity batch failed in this run"
 # A fact batch with unknown entities while `tables` leaves out an identity table holding batches:
 # its entities may be in one of them, so it waits for a run that includes the identity table.
 IDENTITY_PENDING = "deferred: an identity batch is pending outside --tables"
+# A batch committed to the lake whose directory could not be moved to _published/ afterwards.
+PUBLISHED_MOVE_FAILED = "published; move to _published/ failed"
 # A market batch whose source_code is undeclared because a sources batch failed in this run.
 SOURCES_DEFERRED = "deferred: sources batch failed in this run"
 MANIFEST_KEYS = (
@@ -89,12 +91,12 @@ class PublishReport:
     errors: list[dict] = field(default_factory=list)
     # batches per landing table not selected by `tables`; {} when every table was selected
     left_pending: dict[str, int] = field(default_factory=dict)
+    fatal: str | None = None
+    finished_at: str | None = None
     # rows whose MINOR-added value over a published NULL was not written (same known_at):
     # {batch_id, contract, rows, columns}; degrades the run only with dropped_enrichments_degrade
     dropped_enrichments: list[dict] = field(default_factory=list)
     dropped_enrichments_degrade: bool = False
-    fatal: str | None = None
-    finished_at: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -302,10 +304,14 @@ def _split_known(
     )
     on = " AND ".join(f"t.{qi(k)} = i.{qi(k)}" for k in key)
     # per MINOR-added column: an identical match whose published value is NULL where the
-    # incoming row holds one (the enrichment that is skipped, not written)
+    # incoming row holds one (the enrichment that is skipped, not written). A column of the batch
+    # that the table does not have yet (the first batches after the MINOR) is NULL in every
+    # published row.
+    missing = [n for n in out.column_names if n not in key and n not in RESERVED and n not in have]
     dropped = "".join(
         f", bool_or(({same}) AND t.{qi(n)} IS NULL AND i.{qi(n)} IS NOT NULL)" for n in added
-    )
+    ) + "".join(f", bool_or(({same}) AND i.{qi(n)} IS NOT NULL)" for n in missing)
+    added = [*added, *missing]
     incoming = out.append_column("_row", pa.array(range(out.num_rows), pa.int64()))
     with registered(con, "_incoming", incoming):
         matched = con.execute(
@@ -515,8 +521,9 @@ class _Run:
                 raise  # the transaction may still be open: the run stops (fatal)
             except Exception as exc:  # noqa: BLE001 — a bad batch never stops the others
                 # Infrastructure (duckdb.Error) or anything else raised while auditing or
-                # publishing this batch (the transaction is rolled back): report, leave it in
-                # landing/, go on.
+                # publishing this batch, before or inside its transaction (rolled back): report,
+                # leave it in landing/, go on. A deterministic error recurs on every run until
+                # the batch is removed by hand.
                 self.rep.errors.append(
                     {"batch_id": path.name, "error": f"{type(exc).__name__}: {exc}"}
                 )
@@ -646,7 +653,7 @@ class _Run:
         self.commit(c, m, bid, new, new_links, state, rows_hash, skipped)
         for eid, scheme, value, _, _ in new_links:
             self.links[(scheme, value)] = eid
-        _move(path, self.cfg.landing, "_published", path.parent.name, bid, self.rep.run_id)
+        # Committed: report it as published before the move, so a failed move cannot hide it.
         self.rep.skipped_rows += skipped
         if lost:
             self.rep.dropped_enrichments.append(
@@ -660,6 +667,17 @@ class _Run:
                 "rows_skipped": skipped,
             }
         )
+        try:
+            _move(path, self.cfg.landing, "_published", path.parent.name, bid, self.rep.run_id)
+        except OSError as exc:
+            # Not a batch failure (its rows are in the lake): the next run files it under
+            # _duplicates/; move it to _published/ by hand to keep the audit copy in its place.
+            self.rep.errors.append(
+                {
+                    "batch_id": bid,
+                    "error": f"{PUBLISHED_MOVE_FAILED}: {type(exc).__name__}: {exc}",
+                }
+            )
         return None
 
     def commit(self, c, m, bid, out, new_links, state, rows_hash, skipped) -> None:

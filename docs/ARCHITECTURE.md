@@ -24,8 +24,8 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
   batches. Existing directories are never overwritten. A file lock (`landing/.publisher.lock`)
   refuses a second concurrent publisher. A batch of a contract no installed package declares
   (producer-owned contracts are discovered from installed packages) is not quarantined either: it
-  stays in place with an `unknown_contract:` error until the package is installed. A batch that hit an infrastructure error (or any other per-batch error: its
-  transaction is rolled back, and only a failed ROLLBACK stops the run) stays in place
+  stays in place with an `unknown_contract:` error until the package is installed. A batch that hit an infrastructure error (or any other per-batch error before its
+  COMMIT: its transaction is rolled back, and only a failed ROLLBACK stops the run) stays in place
   and is retried by the next run. Once an identity batch has hit one, a fact batch with an
   unresolved entity is not quarantined (`unknown_entity`) for the rest of the run: it may need
   the entities of the failed batch, so it also stays in place, reported under `errors` as
