@@ -555,10 +555,37 @@ def test_names_consumers_write_keep_their_value(dotted):
     assert _resolve(*_split(dotted)) == VALUES[dotted]
 
 
-def test_every_callable_has_a_pinned_signature():
+KINDS = {
+    "function",
+    "class",
+    "method",
+    "classmethod",
+    "exception",
+    "constant",
+    "contract",
+    "module",
+    "property",
+    "field",
+    "attribute",
+}
+
+
+def test_every_row_has_its_pin():
+    """A new row cannot slip past the guard: its kind is known, a member row is in MEMBERS
+    with the same kind, a constant in CONSTANT_TYPES, and anything callable in SIGNATURES."""
     for module, name, kind in _rows():
-        if kind in ("function", "class", "method", "classmethod"):
-            assert f"{module}.{name}" in SIGNATURES, f"{module}.{name}"
+        dotted = f"{module}.{name}"
+        assert kind in KINDS, dotted
+        if "." in name:
+            assert MEMBERS.get(dotted) == kind, dotted
+        if kind in ("constant", "contract"):
+            assert dotted in CONSTANT_TYPES, dotted
+        if dotted in MEMBERS and kind not in ("method", "classmethod"):
+            continue
+        obj = _resolve(module, name)
+        is_exception = inspect.isclass(obj) and issubclass(obj, BaseException)
+        if callable(obj) and not is_exception and not inspect.ismodule(obj):
+            assert dotted in SIGNATURES, dotted
 
 
 @pytest.mark.parametrize("argv", CLI_COMMANDS, ids=" ".join)

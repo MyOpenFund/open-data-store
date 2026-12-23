@@ -60,7 +60,7 @@ reader method is Marc's call.
 | `open_data_store.config` | `ENV_DATA_ROOT` | constant | md, macro | name of the data-root environment variable | |
 | `open_data_store.config` | `ENV_CATALOG` | constant | md, macro | name of the catalogue environment variable | |
 | `open_data_store.config` | `StoreConfig.from_env` | classmethod | mcp, md, macro | the configuration from the environment | |
-| `open_data_store.config` | `StoreConfig.landing` | property | mcp (tests), md, cc, macro | `data_root / "landing"` | |
+| `open_data_store.config` | `StoreConfig.landing` | property | mcp (tests), md, cc (tests), macro | `data_root / "landing"` | |
 | `open_data_store.config` | `StoreConfig.lake_data` | property | macro | `data_root / "lake"` | |
 
 ## Reader
@@ -94,7 +94,7 @@ reader method is Marc's call.
 | `open_data_store.publisher` | `publish_pending` | function | mcp (tests), md, cc (tests), macro | publish the batches pending under `landing/`; returns a `PublishReport` | |
 | `open_data_store.publisher` | `approve_contract` | function | mcp (tests), md (tests), cc (tests), macro | register a contract version as publishable | |
 | `open_data_store.publisher` | `PublishReport` | class | md, macro (tests) | the run report: published, quarantined, errors, exit code | |
-| `open_data_store.publisher` | `PublishReport.exit_code` | property | mcp (tests), md, cc, macro | 0 ok, 1 fatal or errors, 3 degraded | |
+| `open_data_store.publisher` | `PublishReport.exit_code` | property | mcp (tests), md, cc (tests), macro | 0 ok, 1 fatal or errors, 3 degraded | |
 | `open_data_store.publisher` | `PublishReport.to_json` | method | mcp (tests), cc (tests), macro (tests) | the report as JSON | |
 | `open_data_store.writer.batch` | `BatchRef` | class | md, macro | what `write_batch` returns | |
 | `open_data_store.writer.batch` | `BatchRef.batch_id` | field | md, macro | the id of the written batch | |
@@ -111,13 +111,13 @@ reader method is Marc's call.
 | `open_data_store.contracts.base` | `Contract.table_name` | property | mcp, md, cc, macro | the table and landing-directory name (`prices_v1`) | |
 | `open_data_store.contracts.base` | `Contract.major` | property | md, cc | the major version | |
 | `open_data_store.contracts.base` | `Contract.schema` | property | mcp (tests), md, macro | the Arrow schema | |
-| `open_data_store.contracts.base` | `Contract.column` | method | md, cc, macro | one column by name | |
+| `open_data_store.contracts.base` | `Contract.column` | method | cc, macro | one column by name | |
 | `open_data_store.contracts.base` | `Contract.fingerprint` | method | md, macro (tests) | the definition's fingerprint | |
 | `open_data_store.contracts.base` | `Column` | class | macro | one column of a contract | |
 | `open_data_store.contracts.standard._common` | `BITEMPORAL_COLUMNS` | constant | macro | the `valid_date`, `known_at`, `known_at_kind`, `source_code`, `source_doc_id` columns every fact contract ends with | private path |
 | `open_data_store.contracts.rules` | `conform` | function | cc, md, macro | cast a table to a contract and run every row check | |
 | `open_data_store.contracts.rules` | `BatchInvalid` | exception | cc, macro | a batch breaks its contract | |
-| `open_data_store.contracts.rules` | `BatchInvalid.reasons` | attribute | cc, md, macro | the list of short machine-readable reasons | |
+| `open_data_store.contracts.rules` | `BatchInvalid.reasons` | attribute | cc, macro | the list of short machine-readable reasons | |
 | `open_data_store.contracts.rules` | `validate_contract` | function | macro (tests) | check a contract against the common rules | |
 | `open_data_store.contracts.registry` | `discover_contracts` | function | macro (tests) | every installed contract by (name, major) | |
 | `open_data_store.contracts.standard` | `ENTITY_OBSERVATIONS` | contract | cc, mcp (tests) | issuer identity observations | |
@@ -202,7 +202,7 @@ reader method is Marc's call.
 |---|---|---|---|---|---|
 | `open_data_store.contracts.registry` | `GROUP` | constant | md, macro | `"open_data_store.contracts"`: the entry-point group a producer package declares its contracts in | |
 | `open_data_store.sources` | `GROUP` | constant | md, macro | `"open_data_store.sources"`: the entry-point group of source declarations | |
-| `open_data_store.cli` | `main` | function | md (tests), cc, macro (tests) | the `open-data-store` command: `contracts list`, `contracts approve`, `publish [--tables ...]` | |
+| `open_data_store.cli` | `main` | function | md (tests), macro (tests) | the `open-data-store` command: `contracts list`, `contracts approve`, `publish [--tables ...]` | |
 
 ## `catalog_intervals` call
 
