@@ -82,13 +82,17 @@ class PublishReport:
     skipped_duplicates: list[str] = field(default_factory=list)
     skipped_rows: int = 0  # audited rows already published with identical values
     quarantined: list[dict] = field(default_factory=list)
-    # infrastructure failures on one batch, fact batches deferred behind a failed identity batch
-    # or an identity batch that `tables` leaves out (error text starting with "deferred:"),
+    # per-batch failures (infrastructure or any other error), fact batches deferred behind a
+    # failed identity batch or one that `tables` leaves out (error text starting "deferred:"),
     # batches of an undeclared source ("undeclared_source:") or of a contract no installed
     # package declares ("unknown_contract:"); all of them stay in landing/ for a rerun
     errors: list[dict] = field(default_factory=list)
     # batches per landing table not selected by `tables`; {} when every table was selected
     left_pending: dict[str, int] = field(default_factory=dict)
+    # rows whose MINOR-added value over a published NULL was not written (same known_at):
+    # {batch_id, contract, rows, columns}; degrades the run only with dropped_enrichments_degrade
+    dropped_enrichments: list[dict] = field(default_factory=list)
+    dropped_enrichments_degrade: bool = False
     fatal: str | None = None
     finished_at: str | None = None
 
@@ -96,7 +100,9 @@ class PublishReport:
     def exit_code(self) -> int:
         if self.fatal or self.errors:
             return EXIT_FATAL
-        return EXIT_DEGRADED if self.quarantined else EXIT_OK
+        if self.quarantined or (self.dropped_enrichments and self.dropped_enrichments_degrade):
+            return EXIT_DEGRADED
+        return EXIT_OK
 
     def to_json(self) -> str:
         d = dict(self.__dict__)
@@ -246,7 +252,9 @@ def _first_columns(con, c: Contract) -> list[str]:
         return [col.name for col in c.columns]
 
 
-def _split_known(con, c: Contract, out: pa.Table) -> tuple[pa.Table, int, int]:
+def _split_known(
+    con, c: Contract, out: pa.Table
+) -> tuple[pa.Table, int, int, tuple[int, list[str]]]:
     """Row-level idempotence for fact contracts (chantier 8, spec §2).
 
     A row whose (natural_key, known_at) is already published is skipped when an identical row
@@ -257,17 +265,19 @@ def _split_known(con, c: Contract, out: pa.Table) -> tuple[pa.Table, int, int]:
     where the published row holds a value: old rows holding NULL in them are still skipped, but
     changing a published value is a conflict. Enriching a NULL in such a column at the same
     known_at is skipped and the new value is NOT written; it needs a later known_at to be
-    recorded. The lookup is scoped
+    recorded; such rows are counted, with their columns, in the fourth value. The lookup is scoped
     to the batch's values of the natural-key columns among the entity column pair and the
     partition columns, so its cost follows the batch, not the table, and it depends neither on
     entity resolution nor on columns outside the key.
-    Returns (rows to insert, rows skipped, rows conflicting).
+    Returns (rows to insert, rows skipped, rows conflicting, (rows with a dropped enrichment,
+    columns concerned)).
     """
+    none: tuple[int, list[str]] = (0, [])
     if c.kind != "fact" or out.num_rows == 0:
-        return out, 0, 0
+        return out, 0, 0, none
     have = _published_columns(con, c)
     if have is None:
-        return out, 0, 0
+        return out, 0, 0, none
     key = [*c.natural_key, "known_at"]
     first = _first_columns(con, c)
     comparable = [n for n in out.column_names if n not in key and n not in RESERVED and n in have]
@@ -291,19 +301,26 @@ def _split_known(con, c: Contract, out: pa.Table) -> tuple[pa.Table, int, int]:
         or "TRUE"
     )
     on = " AND ".join(f"t.{qi(k)} = i.{qi(k)}" for k in key)
+    # per MINOR-added column: an identical match whose published value is NULL where the
+    # incoming row holds one (the enrichment that is skipped, not written)
+    dropped = "".join(
+        f", bool_or(({same}) AND t.{qi(n)} IS NULL AND i.{qi(n)} IS NOT NULL)" for n in added
+    )
     incoming = out.append_column("_row", pa.array(range(out.num_rows), pa.int64()))
     with registered(con, "_incoming", incoming):
         matched = con.execute(
-            f"SELECT i._row, bool_or({same}) FROM _incoming AS i JOIN "
+            f"SELECT i._row, bool_or({same}){dropped} FROM _incoming AS i JOIN "
             f"(SELECT * FROM {_fq(c)} AS t WHERE {where or 'TRUE'}) AS t ON {on} "
             "GROUP BY i._row"
         ).fetchall()
     if not matched:
-        return out, 0, 0
-    skipped = sum(1 for _, identical in matched if identical)
-    known = pa.array(sorted(r for r, _ in matched), pa.int64())
+        return out, 0, 0, none
+    skipped = sum(1 for r in matched if r[1])
+    lost = [r for r in matched if r[1] and any(r[2:])]
+    columns = [n for j, n in enumerate(added) if any(r[2 + j] for r in lost)]
+    known = pa.array(sorted(r[0] for r in matched), pa.int64())
     keep = pc.invert(pc.is_in(pa.array(range(out.num_rows), pa.int64()), value_set=known))
-    return out.filter(keep), skipped, len(matched) - skipped
+    return out.filter(keep), skipped, len(matched) - skipped, (len(lost), columns)
 
 
 def _ensure_table(con, c: Contract, sample: pa.Table) -> None:
@@ -409,7 +426,11 @@ def publish_pending(
     None publishes every table. Batches of the other tables stay untouched and are counted in
     `left_pending`. A name matching no contract's landing name is fatal before connecting.
     """
-    rep = PublishReport(run_id=run_id or uuid.uuid4().hex, started_at=datetime.now(UTC).isoformat())
+    rep = PublishReport(
+        run_id=run_id or uuid.uuid4().hex,
+        started_at=datetime.now(UTC).isoformat(),
+        dropped_enrichments_degrade=cfg.dropped_enrichments_degrade,
+    )
     cfg.landing.mkdir(parents=True, exist_ok=True)
     lock = open(cfg.landing / LOCK, "w")  # noqa: SIM115 — held for the whole run
     try:
@@ -490,7 +511,12 @@ class _Run:
         for _, _, path, m in sorted(batches, key=lambda b: b[:2] + (b[2].name,)):
             try:
                 self.one(path, m)
-            except duckdb.Error as exc:  # this batch failed on infrastructure: report, go on
+            except RollbackFailed:
+                raise  # the transaction may still be open: the run stops (fatal)
+            except Exception as exc:  # noqa: BLE001 — a bad batch never stops the others
+                # Infrastructure (duckdb.Error) or anything else raised while auditing or
+                # publishing this batch (the transaction is rolled back): report, leave it in
+                # landing/, go on.
                 self.rep.errors.append(
                     {"batch_id": path.name, "error": f"{type(exc).__name__}: {exc}"}
                 )
@@ -614,7 +640,7 @@ class _Run:
             eids = [None] * t.num_rows
         out = t.add_column(0, "entity_id", pa.array(eids, pa.string()))
         out = out.append_column("batch_id", pa.array([bid] * t.num_rows, pa.string()))
-        new, skipped, conflicts = _split_known(self.con, c, out)
+        new, skipped, conflicts, (lost, lost_columns) = _split_known(self.con, c, out)
         if conflicts:
             return self.quarantine(path, m, [f"conflicting_republish:{conflicts}"])
         self.commit(c, m, bid, new, new_links, state, rows_hash, skipped)
@@ -622,6 +648,10 @@ class _Run:
             self.links[(scheme, value)] = eid
         _move(path, self.cfg.landing, "_published", path.parent.name, bid, self.rep.run_id)
         self.rep.skipped_rows += skipped
+        if lost:
+            self.rep.dropped_enrichments.append(
+                {"batch_id": bid, "contract": c.table_name, "rows": lost, "columns": lost_columns}
+            )
         self.rep.published.append(
             {
                 "batch_id": bid,

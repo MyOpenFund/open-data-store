@@ -12,6 +12,7 @@ ENV_INLINING = "OPEN_DATA_STORE_DATA_INLINING_ROW_LIMIT"
 ENV_FUTURE_TOLERANCE = "OPEN_DATA_STORE_KNOWN_AT_FUTURE_TOLERANCE_S"
 ENV_RESOLVING = "OPEN_DATA_STORE_RESOLVING_SCHEMES"
 ENV_SINGLE_VALUED = "OPEN_DATA_STORE_SINGLE_VALUED_SCHEMES"
+ENV_DROPPED_ENRICHMENTS_DEGRADE = "OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE"
 
 # Schemes trusted to merge identifiers into one entity (decision D3). Tickers are reused over
 # time, so they are not in the default and never merge entities.
@@ -33,6 +34,11 @@ class StoreConfig:
         so every published batch is a file under data_root (auditable, portable).
     known_at_future_tolerance_s: clock-skew tolerance when rejecting known_at in the future.
     resolving_schemes / single_valued_schemes: entity-resolution policy, see the defaults above.
+    dropped_enrichments_degrade: when a re-emitted row fills a MINOR-added column that the
+        published row holds as NULL, the value is not written (it needs a later known_at) and the
+        run report lists it under `dropped_enrichments`. False (default): reported only, the exit
+        code is unchanged, so a nightly full-history re-emission is not degraded. True: such a run
+        exits 3 (degraded), as the 2026-12-03 review asked.
     """
 
     data_root: Path
@@ -42,6 +48,7 @@ class StoreConfig:
     known_at_future_tolerance_s: int = 300
     resolving_schemes: tuple[str, ...] = DEFAULT_RESOLVING_SCHEMES
     single_valued_schemes: tuple[str, ...] = DEFAULT_SINGLE_VALUED_SCHEMES
+    dropped_enrichments_degrade: bool = False
 
     @property
     def landing(self) -> Path:
@@ -63,6 +70,7 @@ class StoreConfig:
             known_at_future_tolerance_s=_int(ENV_FUTURE_TOLERANCE, 300),
             resolving_schemes=_schemes(ENV_RESOLVING, DEFAULT_RESOLVING_SCHEMES),
             single_valued_schemes=_schemes(ENV_SINGLE_VALUED, DEFAULT_SINGLE_VALUED_SCHEMES),
+            dropped_enrichments_degrade=_bool(ENV_DROPPED_ENRICHMENTS_DEGRADE, False),
         )
 
 
@@ -74,6 +82,17 @@ def _int(var: str, default: int) -> int:
         return int(raw)
     except ValueError:
         raise RuntimeError(f"{var} must be an integer, got {raw!r}") from None
+
+
+def _bool(var: str, default: bool) -> bool:
+    raw = os.environ.get(var, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    raise RuntimeError(f"{var} must be 1/true/yes or 0/false/no, got {raw!r}")
 
 
 def _schemes(var: str, default: tuple[str, ...]) -> tuple[str, ...]:

@@ -1692,3 +1692,170 @@ def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(cfg, con
     assert rep.exit_code == 3
     assert [p["contract"] for p in rep.published] == ["sources_v1"]
     assert _quarantined(rep) == {batch_id: ["batch_written_with_other_contract_definition"]}
+
+
+# --- review 2026-12-03 I3: a MINOR-added value over a published NULL is dropped, now visibly ---
+
+
+def _segment_history(cfg):
+    """fundamentals published before the MINOR; then the MINOR adds `segment` to the table."""
+    land(cfg, ENTITY_OBSERVATIONS, [obs_rows()])
+    land(cfg, FUNDAMENTALS, [fund_row()])
+    publish_pending(cfg, now=NOW)
+    land(cfg, SEGMENTED, [fund_row(original_tag="us-gaap:Cash", segment="Cloud")], run_id="r2")
+    rep = publish_pending(cfg, now=NOW, contracts=SEGMENTED_REG)
+    assert rep.exit_code == 0 and rep.dropped_enrichments == [], rep.to_json()
+
+
+def test_a_dropped_minor_enrichment_is_reported(approved):
+    """The re-emitted history fills `segment` on a row published with NULL: the value is not
+    written (unchanged rule), but the report now names the batch, the rows and the column.
+    Default: reported only, exit 0, so a nightly full-history re-emission is not degraded."""
+    _segment_history(approved)
+    bid = land(
+        approved,
+        SEGMENTED,
+        [fund_row(segment="Cloud"), fund_row(original_tag="us-gaap:Debt", segment="Cloud")],
+        run_id="r3",
+    ).batch_id
+    rep = publish_pending(approved, now=NOW, contracts=SEGMENTED_REG)
+    assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(1, 1)], rep.to_json()
+    assert rep.dropped_enrichments == [
+        {"batch_id": bid, "contract": "fundamentals_v3", "rows": 1, "columns": ["segment"]}
+    ]
+    assert rep.exit_code == 0
+    assert json.loads(rep.to_json())["dropped_enrichments"][0]["rows"] == 1
+    assert q(
+        approved,
+        "SELECT segment FROM lake.facts.fundamentals_v3 "
+        "WHERE original_tag = 'us-gaap:LongTermDebt'",
+    ) == [(None,)]  # still not written: a later known_at records it
+
+
+def test_a_dropped_minor_enrichment_degrades_when_configured(approved):
+    _segment_history(approved)
+    land(approved, SEGMENTED, [fund_row(segment="Cloud")], run_id="r3")
+    cfg = dataclasses.replace(approved, dropped_enrichments_degrade=True)
+    rep = publish_pending(cfg, now=NOW, contracts=SEGMENTED_REG)
+    assert len(rep.dropped_enrichments) == 1 and rep.exit_code == 3, rep.to_json()
+    assert rep.quarantined == []  # degraded, nothing quarantined: the batch was published
+
+
+def test_identical_and_null_reemissions_are_not_dropped_enrichments(approved):
+    """No false report: re-emitting the published value, or NULL over NULL, is a plain skip."""
+    _segment_history(approved)
+    land(
+        approved,
+        SEGMENTED,
+        [fund_row(), fund_row(original_tag="us-gaap:Cash", segment="Cloud")],
+        run_id="r3",
+    )
+    cfg = dataclasses.replace(approved, dropped_enrichments_degrade=True)
+    rep = publish_pending(cfg, now=NOW, contracts=SEGMENTED_REG)
+    assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(0, 2)], rep.to_json()
+    assert rep.dropped_enrichments == [] and rep.exit_code == 0
+
+
+def test_a_conflict_is_not_counted_as_a_dropped_enrichment(approved):
+    """A row that also changes a first-definition value is a conflict (quarantine), never an
+    enrichment, even when it fills a MINOR-added NULL at the same time."""
+    _segment_history(approved)
+    land(approved, SEGMENTED, [fund_row(value=Decimal(7), segment="Cloud")], run_id="r3")
+    rep = publish_pending(approved, now=NOW, contracts=SEGMENTED_REG)
+    assert rep.quarantined[0]["reasons"] == ["conflicting_republish:1"], rep.to_json()
+    assert rep.dropped_enrichments == []
+
+
+def test_dropped_enrichments_degrade_from_env(monkeypatch, tmp_path):
+    from open_data_store.config import StoreConfig
+
+    monkeypatch.setenv("OPEN_DATA_STORE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPEN_DATA_STORE_CATALOG", str(tmp_path / "m.ducklake"))
+    assert StoreConfig.from_env().dropped_enrichments_degrade is False
+    for raw, want in (("1", True), ("true", True), ("0", False), ("false", False)):
+        monkeypatch.setenv("OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE", raw)
+        assert StoreConfig.from_env().dropped_enrichments_degrade is want
+    monkeypatch.setenv("OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE", "maybe")
+    with pytest.raises(RuntimeError, match="DROPPED_ENRICHMENTS_DEGRADE"):
+        StoreConfig.from_env()
+
+
+# --- review 2026-12-21 M2: a per-batch exception that is not a database error ---
+
+
+def test_a_non_database_error_on_one_batch_is_a_batch_error_not_fatal(approved, monkeypatch):
+    """A bad batch never stops the others: an OverflowError (as from an out-of-range date)
+    while auditing one batch is reported under errors with its batch id, the batch stays in
+    landing/, and the other batches publish."""
+    from open_data_store.publisher import publish as pub
+
+    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    bad = land(approved, FUNDAMENTALS, [fund_row()]).batch_id
+    good = land(approved, FUNDAMENTALS, [fund_row(original_tag="us-gaap:Cash")]).batch_id
+    real = pub.conform
+
+    def poisoned(c, t, **k):
+        if (
+            c.name == "fundamentals"
+            and t.column("original_tag")[0].as_py() == "us-gaap:LongTermDebt"
+        ):
+            raise OverflowError("date value out of range")
+        return real(c, t, **k)
+
+    monkeypatch.setattr(pub, "conform", poisoned)
+    rep = publish_pending(approved, now=NOW)
+    assert rep.fatal is None, rep.to_json()
+    assert [e["batch_id"] for e in rep.errors] == [bad]
+    assert rep.errors[0]["error"] == "OverflowError: date value out of range"
+    assert {p["batch_id"] for p in rep.published} >= {good} and rep.exit_code == 1
+    assert bad in {p.name for p in pub._pending(approved.landing)}
+    monkeypatch.undo()
+    rep = publish_pending(approved, now=NOW)
+    assert [p["batch_id"] for p in rep.published] == [bad] and rep.exit_code == 0
+
+
+def test_a_non_database_error_on_an_identity_batch_defers_its_facts(approved, monkeypatch):
+    from open_data_store.publisher import publish as pub
+
+    obs = land(approved, ENTITY_OBSERVATIONS, [obs_rows()]).batch_id
+    fact = land(approved, FUNDAMENTALS, [fund_row()]).batch_id
+    real = pub.resolve_observations
+
+    def broken(*a, **k):
+        raise ValueError("bad identifier payload")
+
+    monkeypatch.setattr(pub, "resolve_observations", broken)
+    rep = publish_pending(approved, now=NOW)
+    errors = {e["batch_id"]: e["error"] for e in rep.errors}
+    assert errors == {obs: "ValueError: bad identifier payload", fact: pub.DEFERRED}, rep.to_json()
+    assert rep.quarantined == [] and rep.fatal is None
+    monkeypatch.setattr(pub, "resolve_observations", real)
+    rep = publish_pending(approved, now=NOW)
+    assert {p["batch_id"] for p in rep.published} == {obs, fact}, rep.to_json()
+
+
+def test_an_error_inside_the_transaction_is_rolled_back_and_reported(approved, monkeypatch):
+    """A Python error raised inside the batch's transaction (partial batch: the fact rows are
+    inserted, then the ledger insert fails) rolls the whole batch back: no row of it stays."""
+    from open_data_store.publisher import publish as pub
+
+    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    assert publish_pending(approved, now=NOW).exit_code == 0
+    fact = land(approved, FUNDAMENTALS, [fund_row()]).batch_id
+    real_dumps = pub.json.dumps
+
+    def failing_dumps(obj, *a, **k):
+        if isinstance(obj, dict) and obj.get("batch_id") == fact:
+            raise TypeError("not serialisable")
+        return real_dumps(obj, *a, **k)
+
+    monkeypatch.setattr(pub.json, "dumps", failing_dumps)
+    rep = publish_pending(approved, now=NOW)
+    monkeypatch.undo()
+    assert [e["batch_id"] for e in rep.errors] == [fact] and rep.fatal is None, rep.to_json()
+    # rolled back as a whole: even the fact table created in that transaction is gone
+    tables = "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'fundamentals_v3'"
+    assert q(approved, tables) == [(0,)]
+    assert q(approved, f"SELECT count(*) FROM lake.ref.batches WHERE batch_id = '{fact}'") == [(0,)]
+    rep = publish_pending(approved, now=NOW)
+    assert [p["batch_id"] for p in rep.published] == [fact] and rep.exit_code == 0

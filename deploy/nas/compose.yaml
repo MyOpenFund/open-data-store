@@ -138,7 +138,10 @@ services:
       HOME: /tmp
       PYTHONUNBUFFERED: "1"
       OPEN_DATA_STORE_DATA_ROOT: /data
-      OPEN_DATA_STORE_CATALOG: "postgres:dbname=${OPEN_DATA_STORE_CATALOG_DB:?set} host=catalog user=lake_publisher password=${OPEN_DATA_STORE_PUBLISHER_PASSWORD:?set}"
+      # No password in the catalogue string: DuckDB echoes that string in its errors and lists it
+      # in duckdb_databases(). libpq (under DuckDB's postgres extension) reads PGPASSWORD instead.
+      OPEN_DATA_STORE_CATALOG: "postgres:dbname=${OPEN_DATA_STORE_CATALOG_DB:?set} host=catalog user=lake_publisher"
+      PGPASSWORD: ${OPEN_DATA_STORE_PUBLISHER_PASSWORD:?set}
       OPEN_DATA_STORE_APPROVE: ${OPEN_DATA_STORE_APPROVE:-}
       OPEN_DATA_STORE_APPROVED_BY: ${OPEN_DATA_STORE_APPROVED_BY:-}
     command:
