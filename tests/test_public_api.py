@@ -1,8 +1,12 @@
-"""docs/PUBLIC_API.md is the public surface: every name imports, the table equals the pinned list,
-and every callable keeps the parameters it has (a new parameter must have a default and come last).
-A failure here means a consumer may break: update the table, NAMES and SIGNATURES together, on
-purpose, with a CHANGELOG line."""
+"""docs/PUBLIC_API.md is the public surface, and this test keeps it.
 
+Every row resolves (a class member by its kind), the rows equal the pinned NAMES, every callable
+keeps the parameters it has (a new one must come last with a default), every constant keeps its
+type, and the environment names, entry-point groups and CLI commands keep their values. A failure
+here means a consumer may break: update the table and the pinned lists together, on purpose, with
+a CHANGELOG line."""
+
+import dataclasses
 import importlib
 import inspect
 import re
@@ -11,7 +15,8 @@ from pathlib import Path
 import pytest
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "PUBLIC_API.md"
-ROW = re.compile(r"^\| `(open_data_store(?:\.\w+)*)` \| `([\w.]+)` \|", re.M)
+ROW = re.compile(r"^\| `(open_data_store(?:\.\w+)*)` \| `([\w.]+)` \| (\w+) \|", re.M)
+TABLE_LINE = re.compile(r"^\| `open_data_store", re.M)
 KIND = {
     inspect.Parameter.POSITIONAL_ONLY: "pos",
     inspect.Parameter.POSITIONAL_OR_KEYWORD: "pk",
@@ -19,16 +24,39 @@ KIND = {
     inspect.Parameter.KEYWORD_ONLY: "kw",
     inspect.Parameter.VAR_KEYWORD: "**",
 }
+# values consumers write in their own environments and pyproject.toml
+VALUES = {
+    "open_data_store.config.ENV_DATA_ROOT": "OPEN_DATA_STORE_DATA_ROOT",
+    "open_data_store.config.ENV_CATALOG": "OPEN_DATA_STORE_CATALOG",
+    "open_data_store.contracts.registry.GROUP": "open_data_store.contracts",
+    "open_data_store.sources.GROUP": "open_data_store.sources",
+}
+CONTRACT = "open_data_store.contracts.base.Contract"
+CLI_COMMANDS = (["contracts", "list"], ["contracts", "approve"], ["publish"])
 
 NAMES = frozenset(
     {
+        "open_data_store.publisher",
+        "open_data_store.sources",
+        "open_data_store.cli.main",
         "open_data_store.config.ENV_CATALOG",
         "open_data_store.config.ENV_DATA_ROOT",
         "open_data_store.config.StoreConfig",
+        "open_data_store.config.StoreConfig.from_env",
+        "open_data_store.config.StoreConfig.lake_data",
+        "open_data_store.config.StoreConfig.landing",
+        "open_data_store.contracts.standard",
         "open_data_store.contracts.base.Column",
         "open_data_store.contracts.base.Contract",
+        "open_data_store.contracts.base.Contract.column",
+        "open_data_store.contracts.base.Contract.fingerprint",
+        "open_data_store.contracts.base.Contract.major",
+        "open_data_store.contracts.base.Contract.schema",
+        "open_data_store.contracts.base.Contract.table_name",
+        "open_data_store.contracts.registry.GROUP",
         "open_data_store.contracts.registry.discover_contracts",
         "open_data_store.contracts.rules.BatchInvalid",
+        "open_data_store.contracts.rules.BatchInvalid.reasons",
         "open_data_store.contracts.rules.conform",
         "open_data_store.contracts.rules.validate_contract",
         "open_data_store.contracts.standard.ENTITY_OBSERVATIONS",
@@ -79,6 +107,7 @@ NAMES = frozenset(
         "open_data_store.market.coverage.coverage",
         "open_data_store.market.coverage.delisting_exits",
         "open_data_store.market.membership.DEFAULT_STALENESS_DAYS",
+        "open_data_store.market.membership.INTERVALS_SCHEMA",
         "open_data_store.market.membership.membership_intervals",
         "open_data_store.market.membership.unresolved_members",
         "open_data_store.market.returns.RESOLVED_ACTIONS_SCHEMA",
@@ -89,12 +118,17 @@ NAMES = frozenset(
         "open_data_store.market.store.MarketInputs",
         "open_data_store.market.store.load_market_inputs",
         "open_data_store.publisher.PublishReport",
+        "open_data_store.publisher.PublishReport.exit_code",
+        "open_data_store.publisher.PublishReport.to_json",
         "open_data_store.publisher.approve_contract",
         "open_data_store.publisher.publish_pending",
         "open_data_store.reader.Recipe",
         "open_data_store.reader.Store",
+        "open_data_store.reader.Store.__enter__",
+        "open_data_store.reader.Store.__exit__",
         "open_data_store.reader.Store.assemble",
         "open_data_store.reader.Store.close",
+        "open_data_store.reader.Store.con",
         "open_data_store.reader.Store.datasets",
         "open_data_store.reader.Store.describe",
         "open_data_store.reader.Store.freshness",
@@ -104,6 +138,7 @@ NAMES = frozenset(
         "open_data_store.reader.export",
         "open_data_store.reader.api.UnknownDataset",
         "open_data_store.sources.ContractError",
+        "open_data_store.sources.GROUP",
         "open_data_store.sources.SOURCE_CODE_PATTERN",
         "open_data_store.sources.SourceInfo",
         "open_data_store.sources.describe_sources",
@@ -113,12 +148,96 @@ NAMES = frozenset(
         "open_data_store.sources.published_sources",
         "open_data_store.sources.sources_table",
         "open_data_store.writer.write_batch",
+        "open_data_store.writer.batch.BatchRef",
+        "open_data_store.writer.batch.BatchRef.batch_id",
+        "open_data_store.writer.batch.BatchRef.created",
+        "open_data_store.writer.batch.BatchRef.path",
+        "open_data_store.writer.batch.BatchRef.rows",
         "open_data_store.writer.batch.batch_id_for",
         "open_data_store.writer.batch.content_hash",
         "open_data_store.writer.batch.write_batch",
     }
 )
+
+MEMBERS = {
+    "open_data_store.config.StoreConfig.from_env": "classmethod",
+    "open_data_store.config.StoreConfig.lake_data": "property",
+    "open_data_store.config.StoreConfig.landing": "property",
+    "open_data_store.contracts.base.Contract.column": "method",
+    "open_data_store.contracts.base.Contract.fingerprint": "method",
+    "open_data_store.contracts.base.Contract.major": "property",
+    "open_data_store.contracts.base.Contract.schema": "property",
+    "open_data_store.contracts.base.Contract.table_name": "property",
+    "open_data_store.contracts.rules.BatchInvalid.reasons": "attribute",
+    "open_data_store.publisher.PublishReport.exit_code": "property",
+    "open_data_store.publisher.PublishReport.to_json": "method",
+    "open_data_store.reader.Store.__enter__": "method",
+    "open_data_store.reader.Store.__exit__": "method",
+    "open_data_store.reader.Store.assemble": "method",
+    "open_data_store.reader.Store.close": "method",
+    "open_data_store.reader.Store.con": "attribute",
+    "open_data_store.reader.Store.datasets": "method",
+    "open_data_store.reader.Store.describe": "method",
+    "open_data_store.reader.Store.freshness": "method",
+    "open_data_store.reader.Store.is_published": "method",
+    "open_data_store.reader.Store.open": "classmethod",
+    "open_data_store.reader.Store.read_asof": "method",
+    "open_data_store.writer.batch.BatchRef.batch_id": "field",
+    "open_data_store.writer.batch.BatchRef.created": "field",
+    "open_data_store.writer.batch.BatchRef.path": "field",
+    "open_data_store.writer.batch.BatchRef.rows": "field",
+}
+
+CONSTANT_TYPES = {
+    "open_data_store.config.ENV_CATALOG": "builtins.str",
+    "open_data_store.config.ENV_DATA_ROOT": "builtins.str",
+    "open_data_store.contracts.registry.GROUP": "builtins.str",
+    "open_data_store.contracts.standard.ENTITY_OBSERVATIONS": CONTRACT,
+    "open_data_store.contracts.standard.FILINGS": CONTRACT,
+    "open_data_store.contracts.standard.FILING_STATEMENTS": CONTRACT,
+    "open_data_store.contracts.standard.FUNDAMENTALS": CONTRACT,
+    "open_data_store.contracts.standard._common.BITEMPORAL_COLUMNS": "builtins.tuple",
+    "open_data_store.contracts.standard.market.ACTION_TYPES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.ASSET_CLASSES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.CATALOG_MEMBERS": CONTRACT,
+    "open_data_store.contracts.standard.market.CORPORATE_ACTIONS": CONTRACT,
+    "open_data_store.contracts.standard.market.FETCH_LOG": CONTRACT,
+    "open_data_store.contracts.standard.market.FETCH_STATUSES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.INCEPTION_BASES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.INDEX_CALENDAR": CONTRACT,
+    "open_data_store.contracts.standard.market.INDEX_CHANGES": CONTRACT,
+    "open_data_store.contracts.standard.market.INDEX_SNAPSHOTS": CONTRACT,
+    "open_data_store.contracts.standard.market.INSTRUMENT_IDENTIFIERS": CONTRACT,
+    "open_data_store.contracts.standard.market.INSTRUMENT_PROFILES": CONTRACT,
+    "open_data_store.contracts.standard.market.INSTRUMENT_TYPES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.LEGAL_FORMS": "builtins.tuple",
+    "open_data_store.contracts.standard.market.LINK_REASONS": "builtins.tuple",
+    "open_data_store.contracts.standard.market.MARKET_CONTRACTS": "builtins.tuple",
+    "open_data_store.contracts.standard.market.MARKET_ID_SCHEMES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.PER_SHARE_BASES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.PRICES": CONTRACT,
+    "open_data_store.contracts.standard.market.PROFILE_STATUSES": "builtins.tuple",
+    "open_data_store.contracts.standard.market.VENDOR_TOTAL_RETURN": CONTRACT,
+    "open_data_store.contracts.standard.market.VOLUME_BASES": "builtins.tuple",
+    "open_data_store.contracts.standard.sources.SOURCES": CONTRACT,
+    "open_data_store.market._mapping.MAX_LISTED": "builtins.int",
+    "open_data_store.market.coverage.COVERAGE_PER_MEMBER_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.market.coverage.COVERAGE_PER_SESSION_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.market.coverage.DEFAULT_MAX_MISSING_SHARE": "builtins.float",
+    "open_data_store.market.coverage.DEFAULT_MIN_DELISTING_GAP_SESSIONS": "builtins.int",
+    "open_data_store.market.coverage.FAILED_FETCH_STATUSES": "builtins.tuple",
+    "open_data_store.market.coverage.FETCH_COVERAGE_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.market.coverage.NO_DATA_STATUSES": "builtins.tuple",
+    "open_data_store.market.membership.DEFAULT_STALENESS_DAYS": "builtins.int",
+    "open_data_store.market.membership.INTERVALS_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.market.returns.RESOLVED_ACTIONS_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.market.returns.RESOLVED_PRICES_SCHEMA": "pyarrow.lib.Schema",
+    "open_data_store.sources.GROUP": "builtins.str",
+    "open_data_store.sources.SOURCE_CODE_PATTERN": "re.Pattern",
+}
+
 SIGNATURES = {
+    "open_data_store.cli.main": ("argv:pk=",),
     "open_data_store.config.StoreConfig": (
         "data_root:pk",
         "catalog:pk",
@@ -127,6 +246,7 @@ SIGNATURES = {
         "resolving_schemes:pk=",
         "single_valued_schemes:pk=",
     ),
+    "open_data_store.config.StoreConfig.from_env": (),
     "open_data_store.contracts.base.Column": (
         "name:pk",
         "type:pk",
@@ -149,6 +269,8 @@ SIGNATURES = {
         "resolves_entities:pk=",
         "requires_declared_source:pk=",
     ),
+    "open_data_store.contracts.base.Contract.column": ("self:pk", "name:pk"),
+    "open_data_store.contracts.base.Contract.fingerprint": ("self:pk",),
     "open_data_store.contracts.registry.discover_contracts": ("extra:pk=",),
     "open_data_store.contracts.rules.conform": (
         "contract:pk",
@@ -263,6 +385,7 @@ SIGNATURES = {
         "fatal:pk=",
         "finished_at:pk=",
     ),
+    "open_data_store.publisher.PublishReport.to_json": ("self:pk",),
     "open_data_store.publisher.approve_contract": (
         "cfg:pk",
         "contract:pk",
@@ -280,6 +403,8 @@ SIGNATURES = {
     ),
     "open_data_store.reader.Recipe": ("name:pk", "version:pk", "inputs:pk", "sql:pk"),
     "open_data_store.reader.Store": ("cfg:pk",),
+    "open_data_store.reader.Store.__enter__": ("self:pk",),
+    "open_data_store.reader.Store.__exit__": ("self:pk", "exc:*"),
     "open_data_store.reader.Store.assemble": ("self:pk", "recipe:pk", "as_of:pk=", "save:kw="),
     "open_data_store.reader.Store.close": ("self:pk",),
     "open_data_store.reader.Store.datasets": ("self:pk",),
@@ -325,6 +450,7 @@ SIGNATURES = {
         "now:kw=",
         "future_tolerance_s:kw=",
     ),
+    "open_data_store.writer.batch.BatchRef": ("batch_id:pk", "path:pk", "rows:pk", "created:pk"),
     "open_data_store.writer.batch.batch_id_for": ("contract:pk", "rows_hash:pk"),
     "open_data_store.writer.batch.content_hash": ("table:pk",),
     "open_data_store.writer.batch.write_batch": (
@@ -340,22 +466,29 @@ SIGNATURES = {
 }
 
 
-def _table() -> list[str]:
-    return [f"{m}.{n}" for m, n in ROW.findall(DOC.read_text(encoding="utf-8"))]
+def _rows() -> list[tuple[str, str, str]]:
+    return ROW.findall(DOC.read_text(encoding="utf-8"))
 
 
-def _resolve(dotted: str):
-    for cut in range(dotted.count("."), 0, -1):
-        parts = dotted.split(".")
-        module = ".".join(parts[:cut])
-        try:
-            obj = importlib.import_module(module)
-        except ModuleNotFoundError:
-            continue
-        for attr in parts[cut:]:
-            obj = getattr(obj, attr)
-        return obj
-    raise ModuleNotFoundError(dotted)
+def _module(dotted: str):
+    return importlib.import_module(dotted)
+
+
+def _resolve(module: str, name: str):
+    mod = _module(module)
+    if "." not in name and not hasattr(mod, name):
+        return _module(f"{module}.{name}")  # a submodule imported whole
+    obj = mod
+    for part in name.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+def _split(dotted: str) -> tuple[str, str]:
+    for module, name, _ in _rows():
+        if f"{module}.{name}" == dotted:
+            return module, name
+    raise KeyError(dotted)
 
 
 def _params(obj) -> list[str]:
@@ -365,15 +498,39 @@ def _params(obj) -> list[str]:
     ]
 
 
-def test_the_table_equals_the_pinned_list():
-    table = _table()
-    assert len(table) == len(set(table)), "a name is listed twice"
-    assert set(table) == NAMES
+def test_every_table_row_is_parsed_and_listed_once():
+    text = DOC.read_text(encoding="utf-8")
+    rows = _rows()
+    assert len(rows) == len(TABLE_LINE.findall(text)), "a table row does not match the row format"
+    dotted = [f"{m}.{n}" for m, n, _ in rows]
+    assert len(dotted) == len(set(dotted)), "a name is listed twice"
+    assert set(dotted) == NAMES
 
 
-@pytest.mark.parametrize("dotted", sorted(NAMES))
+@pytest.mark.parametrize("dotted", sorted(NAMES - set(MEMBERS)))
 def test_every_name_imports(dotted):
-    _resolve(dotted)
+    _resolve(*_split(dotted))
+
+
+@pytest.mark.parametrize("dotted", sorted(MEMBERS))
+def test_every_member_keeps_its_kind(dotted):
+    module, name = _split(dotted)
+    cls_name, attr = name.split(".")
+    cls = getattr(_module(module), cls_name)
+    kind = MEMBERS[dotted]
+    static = inspect.getattr_static(cls, attr, None)
+    if kind == "property":
+        assert isinstance(static, property), dotted
+    elif kind == "classmethod":
+        assert isinstance(static, classmethod), dotted
+    elif kind == "method":
+        assert inspect.isfunction(static), dotted
+    elif kind == "field":
+        assert attr in {f.name for f in dataclasses.fields(cls)}, dotted
+    elif kind == "attribute":  # set on the instance
+        assert re.search(rf"self\.{attr}\s*=", inspect.getsource(cls)), dotted
+    else:
+        pytest.fail(f"unknown member kind {kind}")
 
 
 @pytest.mark.parametrize("dotted", sorted(SIGNATURES))
@@ -381,23 +538,34 @@ def test_signatures_only_grow(dotted):
     """Existing parameters keep their name, order, kind and default-ness; any new one is last
     and has a default (or is *args / **kwargs), so every call that worked still works."""
     pinned = list(SIGNATURES[dotted])
-    now = _params(_resolve(dotted))
+    now = _params(_resolve(*_split(dotted)))
     assert now[: len(pinned)] == pinned, f"{dotted}: {now}"
     for extra in now[len(pinned) :]:
         assert extra.endswith("=") or extra.split(":")[1] in ("*", "**"), f"{dotted}: {extra}"
 
 
+@pytest.mark.parametrize("dotted", sorted(CONSTANT_TYPES))
+def test_constants_keep_their_type(dotted):
+    obj = _resolve(*_split(dotted))
+    assert f"{type(obj).__module__}.{type(obj).__qualname__}" == CONSTANT_TYPES[dotted]
+
+
+@pytest.mark.parametrize("dotted", sorted(VALUES))
+def test_names_consumers_write_keep_their_value(dotted):
+    assert _resolve(*_split(dotted)) == VALUES[dotted]
+
+
 def test_every_callable_has_a_pinned_signature():
-    for dotted in NAMES:
-        obj = _resolve(dotted)
-        if inspect.isclass(obj) and issubclass(obj, BaseException):
-            continue
-        if callable(obj) and not isinstance(obj, (tuple, frozenset)):
-            assert dotted in SIGNATURES, dotted
+    for module, name, kind in _rows():
+        if kind in ("function", "class", "method", "classmethod"):
+            assert f"{module}.{name}" in SIGNATURES, f"{module}.{name}"
 
 
-def test_catalog_intervals_keywords_are_keyword_only():
-    from open_data_store.market.catalog import catalog_intervals
+@pytest.mark.parametrize("argv", CLI_COMMANDS, ids=" ".join)
+def test_cli_commands_exist(argv, capsys):
+    from open_data_store.cli import main
 
-    params = inspect.signature(catalog_intervals).parameters
-    assert all(params[p].kind is inspect.Parameter.KEYWORD_ONLY for p in list(params)[3:])
+    with pytest.raises(SystemExit) as exc:
+        main([*argv, "--help"])
+    assert exc.value.code == 0
+    assert "usage:" in capsys.readouterr().out
