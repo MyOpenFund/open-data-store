@@ -91,8 +91,11 @@ declares it (company-corpus#48).
 
 **Move the producer pin and the store together**, as for every earlier MINOR (see "Batches written
 before 0.5.0" below). A batch written under 1.0.0 that meets a 1.1.0 publisher is quarantined
-(`batch_written_with_other_contract_definition`); so is a 1.1.0 batch met by a 1.0.0 publisher. The
-way out is the same: have the upgraded producer emit the rows again.
+(`batch_written_with_other_contract_definition`); so is a 1.1.0 batch met by a 1.0.0 publisher.
+`entity_observations` is the identity table, so the facts of issuers that batch would have
+declared are then quarantined as `unknown_entity` in the same run (not deferred). The way out is
+the same: drain `landing/` with the old version before the upgrade (steps below), or have the
+upgraded producer emit the identity rows and those facts again.
 
 **Filling the codes.** Re-publishing archives the store already holds does not write `sic` on
 rows already published at the same `known_at`: the run report lists them under

@@ -64,8 +64,8 @@ def test_1_1_is_an_auto_minor_of_the_released_1_0():
 def test_a_minor_may_not_add_a_check_on_an_existing_column():
     """The MINOR rule admits a new row check only when every column it reads is appended in the
     same MINOR: a check on old columns would re-judge data the major already accepted."""
-    tightened = dataclasses.replace(FUNDAMENTALS, version="3.9.0", checks=(*FUNDAMENTALS.checks,))
-    assert _additive(_definition(FUNDAMENTALS), _definition(tightened))  # unchanged: fine
+    unchanged = dataclasses.replace(FUNDAMENTALS, version="3.9.0", checks=(*FUNDAMENTALS.checks,))
+    assert _additive(_definition(FUNDAMENTALS), _definition(unchanged))
     old_cols = dataclasses.replace(
         FUNDAMENTALS,
         version="3.9.0",
@@ -99,8 +99,9 @@ def test_valid_or_absent_codes_conform(sic):
     "sic", ["", " ", "737", "73721", "73a2", " 7372", "7372 ", "0000", "７３７２", "-372"]
 )
 def test_empty_or_malformed_codes_are_refused(sic):
-    """The producer writes NULL for an empty or malformed code; a stored value is four ASCII
-    digits, never 0000. An empty string would read as a stated code: refused, never guessed."""
+    """A stored value is four ASCII digits, never 0000. An empty string would read as a stated
+    code: refused, never guessed. (company-corpus writes NULL for these, but its `\\d{4}` still
+    admits non-ASCII digits such as the full-width ones: a producer fix, see TASK-6.)"""
     rows = [obs_rows(sic=sic), obs_rows(id_value="X" * 20, sic="7372")]
     with pytest.raises(BatchInvalid) as exc:
         conform(ENTITY_OBSERVATIONS, table(ENTITY_OBSERVATIONS, rows), now=NOW)
@@ -156,7 +157,10 @@ def test_sic_filled_over_a_published_row_is_a_reported_dropped_enrichment(cfg):
     assert [(p["rows"], p["rows_skipped"]) for p in rep.published] == [(0, 1)], rep.to_json()
     assert [(d["rows"], d["columns"]) for d in rep.dropped_enrichments] == [(1, ["sic"])]
     # nothing was inserted, so the table did not even gain the column
-    cols = "SELECT count(*) FROM duckdb_columns() WHERE column_name = 'sic'"
+    cols = (
+        "SELECT count(*) FROM duckdb_columns() "
+        "WHERE table_name = 'entity_observations_v1' AND column_name = 'sic'"
+    )
     assert q(cfg, cols) == [(0,)]
 
 
@@ -224,7 +228,7 @@ def test_a_1_1_batch_met_by_the_old_publisher_is_quarantined(cfg):
     assert rep.quarantined[0]["reasons"] == ["batch_written_with_other_contract_definition"]
 
 
-def test_a_minor_with_a_new_check_on_its_appended_column_is_auto_approved(approved):
+def test_a_minor_with_a_new_check_on_its_appended_column_is_auto_approved(approved, monkeypatch):
     """The generic rule behind 1.1.0: fundamentals gains a column and a check reading only that
     column; the publisher approves it by itself and applies the check to new batches."""
     from open_data_store.contracts import rules
@@ -233,25 +237,83 @@ def test_a_minor_with_a_new_check_on_its_appended_column_is_auto_approved(approv
         bad = sum(1 for v in t["segment"].to_pylist() if v == "")
         return [f"segment_empty:{bad}"] if bad else []
 
-    rules.ROW_CHECKS["segment_not_empty"] = (("segment",), _check)
-    try:
-        land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
-        land(approved, FUNDAMENTALS, [fund_row()])
-        assert publish_pending(approved, now=NOW).exit_code == 0
-        minor = dataclasses.replace(
-            FUNDAMENTALS,
-            version="3.2.0",
-            columns=(*FUNDAMENTALS.columns, Column("segment", pa.string())),
-            checks=(*FUNDAMENTALS.checks, "segment_not_empty"),
-        )
-        reg = {("fundamentals", 3): minor, ("entity_observations", 1): ENTITY_OBSERVATIONS}
-        with pytest.raises(BatchInvalid, match="segment_empty:1"):
-            land(approved, minor, [fund_row(original_tag="us-gaap:Cash", segment="")])
-        land(approved, minor, [fund_row(original_tag="us-gaap:Cash", segment="Cloud")])
-        rep = publish_pending(approved, now=NOW, contracts=reg)
-        assert rep.exit_code == 0, rep.to_json()
-        assert q(
-            approved, "SELECT approved_by FROM lake.ref.contracts WHERE version = '3.2.0'"
-        ) == [("auto-minor",)]
-    finally:
-        del rules.ROW_CHECKS["segment_not_empty"]
+    monkeypatch.setitem(rules.ROW_CHECKS, "segment_not_empty", (("segment",), _check))
+    land(approved, ENTITY_OBSERVATIONS, [obs_rows()])
+    land(approved, FUNDAMENTALS, [fund_row()])
+    assert publish_pending(approved, now=NOW).exit_code == 0
+    minor = _with_segment(checks=(*FUNDAMENTALS.checks, "segment_not_empty"))
+    reg = {("fundamentals", 3): minor, ("entity_observations", 1): ENTITY_OBSERVATIONS}
+    with pytest.raises(BatchInvalid, match="segment_empty:1"):
+        land(approved, minor, [fund_row(original_tag="us-gaap:Cash", segment="")])
+    land(approved, minor, [fund_row(original_tag="us-gaap:Cash", segment="Cloud")])
+    rep = publish_pending(approved, now=NOW, contracts=reg)
+    assert rep.exit_code == 0, rep.to_json()
+    assert q(approved, "SELECT approved_by FROM lake.ref.contracts WHERE version = '3.2.0'") == [
+        ("auto-minor",)
+    ]
+
+
+def _with_segment(checks):
+    return dataclasses.replace(
+        FUNDAMENTALS,
+        version="3.2.0",
+        columns=(*FUNDAMENTALS.columns, Column("segment", pa.string())),
+        checks=checks,
+    )
+
+
+def test_a_minor_check_that_refuses_null_is_not_a_minor(monkeypatch):
+    """A new check on the appended column that refuses NULL would refuse every batch of a
+    producer unaware of the column: not a MINOR."""
+    from open_data_store.contracts import rules
+
+    def _required(t):
+        n = t["segment"].null_count
+        return [f"segment_missing:{n}"] if n else []
+
+    monkeypatch.setitem(rules.ROW_CHECKS, "segment_required", (("segment",), _required))
+    minor = _with_segment(checks=(*FUNDAMENTALS.checks, "segment_required"))
+    assert not _additive(_definition(FUNDAMENTALS), _definition(minor))
+
+
+def test_a_minor_check_that_declares_no_column_is_not_a_minor(monkeypatch):
+    from open_data_store.contracts import rules
+    from open_data_store.contracts.base import ContractError
+
+    monkeypatch.setitem(rules.ROW_CHECKS, "anything", ((), lambda t: []))
+    minor = _with_segment(checks=(*FUNDAMENTALS.checks, "anything"))
+    assert not _additive(_definition(FUNDAMENTALS), _definition(minor))
+    with pytest.raises(ContractError, match="declares no column"):
+        validate_contract(minor)
+
+
+def test_a_minor_check_unknown_here_is_not_a_minor():
+    new = _definition(ENTITY_OBSERVATIONS)
+    new["checks"] = ["not_installed_here"]
+    assert not _additive(_definition(V1_0), new)
+
+
+def test_an_old_definition_without_checks_reads_as_none():
+    """A stored definition_json that predates the `checks` key compares as no checks."""
+    old = _definition(V1_0)
+    del old["checks"]
+    assert _additive(old, _definition(ENTITY_OBSERVATIONS))
+
+
+def test_a_1_0_identity_batch_quarantined_at_the_upgrade_takes_its_facts_with_it(cfg):
+    """The identity cascade the migration note warns about: the 1.0.0 identity batch is
+    quarantined, so the facts of the issuer it declares are quarantined as unknown_entity in the
+    same run, not deferred. Draining landing/ before the upgrade avoids it."""
+    from conftest import fund_row as frow
+
+    approve_contract(cfg, V1_0, "test")
+    approve_contract(cfg, FUNDAMENTALS, "test")
+    ident = land(cfg, V1_0, [obs_rows(**APPLE)])
+    fact = land(cfg, FUNDAMENTALS, [frow(entity_value="0000320193")])
+    rep = publish_pending(cfg, now=NOW)
+    reasons = {x["batch_id"]: x["reasons"] for x in rep.quarantined}
+    assert reasons == {
+        ident.batch_id: ["batch_written_with_other_contract_definition"],
+        fact.batch_id: ["unknown_entity:1"],
+    }, rep.to_json()
+    assert rep.exit_code == 3

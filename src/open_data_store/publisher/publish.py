@@ -192,7 +192,9 @@ def _additive(old: dict, new: dict) -> bool:
     """MINOR rule (D6): everything else equal; new columns appended and nullable; an existing
     non-empty vocabulary may gain values after its current ones (never removed/reordered).
     Row checks may be appended too, but only checks that read nothing but columns appended in
-    this MINOR: old rows hold NULL there, so no published row is judged again by a new rule."""
+    this MINOR and that accept NULL there (run here on one all-NULL row): old rows hold NULL in
+    those columns and a producer unaware of them writes NULL, so no published row is judged again
+    and no older producer's batch is refused by the new rule."""
     if any(old.get(k) != new.get(k) for k in new if k not in ("columns", "docs", "checks")):
         return False
     n = len(old["columns"])
@@ -206,12 +208,33 @@ def _additive(old: dict, new: dict) -> bool:
     old_checks, new_checks = list(old.get("checks") or []), list(new.get("checks") or [])
     if new_checks[: len(old_checks)] != old_checks:
         return False  # a check removed or reordered
-    appended = {c[0] for c in added}
+    appended = {c[0]: c[1] for c in added}
     for chk in new_checks[len(old_checks) :]:
-        needs = ROW_CHECKS.get(chk, ((None,), None))[0]
-        if not set(needs) <= appended:
-            return False  # an unknown check, or one reading a column the major already had
+        if chk not in ROW_CHECKS:
+            return False  # unknown here: cannot tell what it reads
+        needs, check = ROW_CHECKS[chk]
+        if not needs or not set(needs) <= set(appended):
+            return False  # reads no declared column, or one the major already had
+        if not _passes_on_null(check, {n: appended[n] for n in needs}):
+            return False  # would refuse NULL: old rows and unaware producers
     return True
+
+
+def _passes_on_null(check, columns: dict[str, str]) -> bool:
+    """The check accepts one row holding NULL in every column it reads."""
+    try:
+        fields = [pa.field(n, _arrow_type(t)) for n, t in columns.items()]
+        return check(pa.table({f.name: pa.nulls(1, f.type) for f in fields})) == []
+    except Exception:  # noqa: BLE001 — a check that cannot judge NULL is not a safe MINOR
+        return False
+
+
+def _arrow_type(name: str) -> pa.DataType:
+    """The Arrow type of a stored definition's type string (`str(pa type)`); null if unknown."""
+    try:
+        return pa.type_for_alias(name)
+    except (ValueError, KeyError):
+        return pa.null()
 
 
 def _approval_state(con, c: Contract) -> str:

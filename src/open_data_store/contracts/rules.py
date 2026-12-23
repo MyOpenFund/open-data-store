@@ -107,6 +107,8 @@ def validate_contract(c: Contract) -> None:
     for chk in c.checks:
         if chk not in ROW_CHECKS:
             raise ContractError(f"{c.name}: unknown check {chk}")
+        if not ROW_CHECKS[chk][0]:
+            raise ContractError(f"{c.name}: check {chk} declares no column")
         for k in ROW_CHECKS[chk][0]:
             if k not in names:
                 raise ContractError(f"{c.name}: check {chk} needs column {k}")
@@ -168,7 +170,6 @@ def _check_calendar_session_order(t: pa.Table) -> list[str]:
     return [f"last_old_session_not_before_valid_date:{n}"] if n else []
 
 
-# name -> (columns the check needs, check)
 _SIC = re.compile(r"[0-9]{4}")
 
 
@@ -181,6 +182,8 @@ def _check_sic_code(t: pa.Table) -> list[str]:
     return [f"sic_malformed:{bad}"] if bad else []
 
 
+# name -> (columns the check reads, check). The declared columns are trusted (the function gets the
+# whole table): the MINOR rule (publisher `_additive`) relies on them, so declare every column read.
 ROW_CHECKS = {
     "ocr_confidence": (
         ("extraction_method", "confidence", "source_doc_id", "source_page"),

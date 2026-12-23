@@ -132,9 +132,10 @@ instead of the latest per key, for a recipe that compares a value with the one i
   A strictly additive MINOR (new nullable columns appended and/or new values appended after the
   existing ones of a column's non-empty vocabulary, everything else equal, higher version) is
   auto-approved; a vocabulary cannot be created, narrowed, renamed or reordered in a MINOR. A
-  MINOR may also append row checks that read only the columns it appends (old rows hold NULL
-  there, so nothing published is judged again); a check on an existing column, or a removed or
-  reordered check, is not a MINOR. Any
+  MINOR may also append row checks that read only the columns it appends and accept NULL there
+  (checked on an all-NULL row: old rows and producers unaware of the column hold NULL, so nothing
+  published is judged again); a check on an existing column, a check declaring no column, or a
+  removed or reordered check, is not a MINOR. Any
   other change within a major is refused (`contract_fingerprint_mismatch`).
   The fingerprint covers columns, types, nullability, vocabularies, natural key, checks,
   partitioning, licence and the identity flag. Documentation is stored with the first approval
