@@ -56,8 +56,12 @@ def test_sic_is_appended_last_nullable_and_checked():
     validate_contract(ENTITY_OBSERVATIONS)
 
 
+FINGERPRINT_1_1 = "0b4ffbb531d4afcf302598f4b0b1e61acf2c8f319dbf438de100deffcaeb48fa"
+
+
 def test_1_1_is_an_auto_minor_of_the_released_1_0():
     assert V1_0.fingerprint() == FINGERPRINT_1_0
+    assert ENTITY_OBSERVATIONS.fingerprint() == FINGERPRINT_1_1
     assert _additive(_definition(V1_0), _definition(ENTITY_OBSERVATIONS))
 
 
