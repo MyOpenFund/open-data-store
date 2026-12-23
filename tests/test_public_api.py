@@ -245,6 +245,7 @@ SIGNATURES = {
         "known_at_future_tolerance_s:pk=",
         "resolving_schemes:pk=",
         "single_valued_schemes:pk=",
+        "dropped_enrichments_degrade:pk=",
     ),
     "open_data_store.config.StoreConfig.from_env": (),
     "open_data_store.contracts.base.Column": (
@@ -384,6 +385,8 @@ SIGNATURES = {
         "left_pending:pk=",
         "fatal:pk=",
         "finished_at:pk=",
+        "dropped_enrichments:pk=",
+        "dropped_enrichments_degrade:pk=",
     ),
     "open_data_store.publisher.PublishReport.to_json": ("self:pk",),
     "open_data_store.publisher.approve_contract": (
