@@ -58,6 +58,8 @@ If PyPI got the package but the tag is missing, re-run the failed job from Actio
 
 ## Reader interface (stable for v0.x)
 
+The full public surface, with the guard that keeps it, is [docs/PUBLIC_API.md](https://github.com/MyOpenFund/open-data-store/blob/main/docs/PUBLIC_API.md).
+
 ```python
 from datetime import datetime, timezone
 from open_data_store.reader import Recipe, Store, export
