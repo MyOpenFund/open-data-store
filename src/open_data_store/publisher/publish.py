@@ -26,7 +26,13 @@ import pyarrow.parquet as pq
 from open_data_store.config import StoreConfig
 from open_data_store.contracts.base import Contract
 from open_data_store.contracts.registry import discover_contracts
-from open_data_store.contracts.rules import RESERVED, BatchInvalid, conform, validate_contract
+from open_data_store.contracts.rules import (
+    RESERVED,
+    ROW_CHECKS,
+    BatchInvalid,
+    conform,
+    validate_contract,
+)
 from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.lake import (
     LAKE,
@@ -184,16 +190,53 @@ def _same_or_widened(old: list, new: list) -> bool:
 
 def _additive(old: dict, new: dict) -> bool:
     """MINOR rule (D6): everything else equal; new columns appended and nullable; an existing
-    non-empty vocabulary may gain values after its current ones (never removed/reordered)."""
-    if any(old.get(k) != new.get(k) for k in new if k not in ("columns", "docs")):
+    non-empty vocabulary may gain values after its current ones (never removed/reordered).
+    Row checks may be appended too, but only checks that read nothing but columns appended in
+    this MINOR and that accept NULL there (run here on one all-NULL row): old rows hold NULL in
+    those columns and a producer unaware of them writes NULL, so no published row is judged again
+    and no older producer's batch is refused by the new rule."""
+    if any(old.get(k) != new.get(k) for k in new if k not in ("columns", "docs", "checks")):
         return False
     n = len(old["columns"])
     kept, added = new["columns"][:n], new["columns"][n:]
-    return (
+    if not (
         len(kept) == n
         and all(_same_or_widened(o, c) for o, c in zip(old["columns"], kept, strict=True))
         and all(c[2] for c in added)
-    )
+    ):
+        return False
+    old_checks, new_checks = list(old.get("checks") or []), list(new.get("checks") or [])
+    if new_checks[: len(old_checks)] != old_checks:
+        return False  # a check removed or reordered
+    appended = {c[0]: c[1] for c in added}
+    for chk in new_checks[len(old_checks) :]:
+        if chk not in ROW_CHECKS:
+            return False  # unknown here: cannot tell what it reads
+        needs, check = ROW_CHECKS[chk]
+        if not needs or not set(needs) <= set(appended):
+            return False  # reads no declared column, or one the major already had
+        if not _passes_on_null(check, {n: appended[n] for n in needs}):
+            return False  # would refuse NULL: old rows and unaware producers
+    return True
+
+
+def _passes_on_null(check, columns: dict[str, str]) -> bool:
+    """The check accepts one row holding NULL in every column it reads."""
+    try:
+        fields = [pa.field(n, _arrow_type(t)) for n, t in columns.items()]
+        return check(pa.table({f.name: pa.nulls(1, f.type) for f in fields})) == []
+    except Exception:  # noqa: BLE001 — a check that cannot judge NULL is not a safe MINOR
+        return False
+
+
+def _arrow_type(name: str) -> pa.DataType:
+    """The Arrow type of a stored definition's type string (`str(pa type)`). Parametrised types
+    (timestamps with a zone, decimals) fall back to null: a check that cannot judge a null-typed
+    column then refuses the MINOR, the safe side (approve it by hand after review)."""
+    try:
+        return pa.type_for_alias(name)
+    except (ValueError, KeyError):
+        return pa.null()
 
 
 def _approval_state(con, c: Contract) -> str:

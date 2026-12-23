@@ -163,10 +163,17 @@ def test_common_shape():
 
 
 def test_existing_fingerprints_unchanged():
-    got = {
-        c.name: c.fingerprint()
-        for c in (ENTITY_OBSERVATIONS, FILINGS, FUNDAMENTALS, FILING_STATEMENTS)
-    }
+    """entity_observations is checked in its released 1.0.0 form; its 1.1.0 MINOR (sic) is
+    pinned in tests/test_entity_observations_sic.py."""
+    import dataclasses
+
+    released = dataclasses.replace(
+        ENTITY_OBSERVATIONS,
+        version="1.0.0",
+        columns=ENTITY_OBSERVATIONS.columns[:-1],
+        checks=(),
+    )
+    got = {c.name: c.fingerprint() for c in (released, FILINGS, FUNDAMENTALS, FILING_STATEMENTS)}
     assert got == FINGERPRINTS_BEFORE
 
 
