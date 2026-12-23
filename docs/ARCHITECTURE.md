@@ -24,7 +24,8 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
   batches. Existing directories are never overwritten. A file lock (`landing/.publisher.lock`)
   refuses a second concurrent publisher. A batch of a contract no installed package declares
   (producer-owned contracts are discovered from installed packages) is not quarantined either: it
-  stays in place with an `unknown_contract:` error until the package is installed. A batch that hit an infrastructure error stays in place
+  stays in place with an `unknown_contract:` error until the package is installed. A batch that hit an infrastructure error (or any other per-batch error before its
+  COMMIT: its transaction is rolled back, and only a failed ROLLBACK stops the run) stays in place
   and is retried by the next run. Once an identity batch has hit one, a fact batch with an
   unresolved entity is not quarantined (`unknown_entity`) for the rest of the run: it may need
   the entities of the failed batch, so it also stays in place, reported under `errors` as
@@ -169,8 +170,9 @@ instead of the latest per key, for a recipe that compares a value with the one i
 
 ## Exit codes (silent-failure doctrine)
 
-`0` everything published or nothing to do · `3` degraded: some batches quarantined · `1` fatal:
-the run could not start, crashed, or a batch hit an infrastructure error (or was deferred
+`0` everything published or nothing to do · `3` degraded: some batches quarantined (or a MINOR
+enrichment dropped, with `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`) · `1` fatal:
+the run could not start, crashed, or a batch hit an error (or was deferred
 behind an identity batch that did, or behind one that `--tables` leaves out or that waits as
 `unknown_contract`; all are listed under `errors` and stay in `landing/`).
 Every run writes `reports/publisher/<started_at>-<run_id>.json`.

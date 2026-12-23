@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/stack/data"
           cat > "$RUNNER_TEMP/stack/.env" <<EOF
-          # this job never runs install or publish: the value only has to be set
+          # install pulls this commit from GitHub; publish runs once on an empty landing zone
           OPEN_DATA_STORE_REF=${GITHUB_SHA}
           OPEN_DATA_STORE_HOST_DIR=$RUNNER_TEMP/stack/data
           OPEN_DATA_STORE_UID_GID=$(id -u):$(id -g)
@@ -58,6 +58,7 @@ jobs:
           OPEN_DATA_STORE_EXTRA_PACKAGES=
           OPEN_DATA_STORE_APPROVED_BY=
           OPEN_DATA_STORE_PG_IMAGE=$PG_IMAGE
+          OPEN_DATA_STORE_PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim
           EOF
           dc="docker compose -f deploy/nas/compose.yaml --env-file $RUNNER_TEMP/stack/.env"
           $dc up -d --wait catalog
@@ -66,6 +67,10 @@ jobs:
           test -s "$(ls "$RUNNER_TEMP"/stack/data/backups/lake_catalog-*.dump | head -n 1)"
           docker run --rm --network host -e PGPASSWORD=ci-reader "$PG_IMAGE" \
             psql -h 127.0.0.1 -p 5433 -U lake_reader -d lake_catalog -Atc "SELECT 1"
+          # The publisher attaches the catalogue with PGPASSWORD only (no password in the string,
+          # scram auth): an empty run must attach, write its report and exit 0.
+          $dc run --rm publish
+          ls "$RUNNER_TEMP"/stack/data/reports/publisher/*.json
           $dc down -v
       - name: a dump restores into a fresh stack, readable by lake_reader (stack migration path)
         run: |

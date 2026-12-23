@@ -2,6 +2,24 @@
 
 ## Unreleased (after 0.5.0)
 
+- A per-batch error that is not a database error (an `OverflowError` on a bad value, say) no longer
+  makes the whole run fatal: the batch's transaction is rolled back, the error is listed under
+  `errors` with its batch id, the batch stays in `landing/`, and the other batches publish (exit 1).
+  An identity or sources batch that fails this way defers its dependents, as for a database error.
+  Only a failed ROLLBACK still stops the run. An error that recurs on every run (a bad value)
+  needs the batch removed by hand.
+- A re-emitted row that fills a MINOR-added column over a published NULL at the same `known_at` is
+  still not written, but is no longer silent: the run report lists it under `dropped_enrichments`
+  (`batch_id`, `contract`, `rows`, `columns`). `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`
+  (`StoreConfig.dropped_enrichments_degrade`) makes such a run exit 3; the default (`0`) keeps the
+  exit code, because a nightly full-history re-emission meets it on every run after the MINOR.
+- NAS compose: the publisher passes the catalogue password as `PGPASSWORD`, no longer inside
+  `OPEN_DATA_STORE_CATALOG` (where DuckDB lists it in `duckdb_databases()`). Same `.env` keys; the
+  next deploy picks it up. Readers should do the same. New optional `.env` key
+  `OPEN_DATA_STORE_PYTHON_IMAGE` (default `python:3.12-slim`) for the install and publish image.
+- A batch committed to the lake whose directory then fails to move to `_published/` is now listed
+  as published, with its dropped enrichments, and under `errors` as
+  `published; move to _published/ failed: ...` (it used to stop the run).
 - `publish --tables` no longer quarantines fact batches whose entities may be in an identity batch
   the run leaves out: with an identity table outside `--tables` still holding a batch, a fact
   batch with an unresolved entity stays in `landing/`, reported under `errors` as

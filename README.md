@@ -49,11 +49,12 @@ If PyPI got the package but the tag is missing, re-run the failed job from Actio
 | Variable | Meaning |
 |---|---|
 | `OPEN_DATA_STORE_DATA_ROOT` | Holds `landing/` (batches), `lake/` (Parquet), `reports/` |
-| `OPEN_DATA_STORE_CATALOG` | DuckLake catalogue: `postgres:dbname=... host=... user=...`, or a file path (tests, single user) |
+| `OPEN_DATA_STORE_CATALOG` | DuckLake catalogue: `postgres:dbname=... host=... user=...`, or a file path (tests, single user). Keep the password out of it: set `PGPASSWORD` (or a pgpass file), which libpq reads; a password in the string is redacted from errors but stays readable through `duckdb_databases()` |
 | `OPEN_DATA_STORE_DATA_INLINING_ROW_LIMIT` | Default `0`: every batch becomes a Parquet file |
 | `OPEN_DATA_STORE_KNOWN_AT_FUTURE_TOLERANCE_S` | Clock-skew tolerance, default `300` |
 | `OPEN_DATA_STORE_RESOLVING_SCHEMES` | Identifier schemes that may merge entities, default `cik,lei,isin,figi,cb_code,national_id` |
 | `OPEN_DATA_STORE_SINGLE_VALUED_SCHEMES` | Schemes an entity holds one value of, default `cik,lei,cb_code` |
+| `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE` | `1` makes a publish run that drops a MINOR enrichment (see below) exit 3; default `0`: listed in the report only |
 
 ## Reader interface (stable for v0.x)
 
@@ -255,7 +256,9 @@ open-data-store publish --tables prices_v1 ...                      # only these
 `publish` audits every landed batch again (file checksum, contract, recomputed batch id),
 quarantines failures in `landing/_quarantine/` with a `reason.json`, publishes the rest atomically
 (one DuckLake snapshot per batch, commit message = batch id) and writes a run report under
-`reports/publisher/`. A batch that hits an infrastructure error (listed under `errors`, exit 1)
+`reports/publisher/`. A batch that hits an infrastructure error, or any other error while it is
+audited or published before its COMMIT (its transaction is rolled back; listed under `errors`,
+exit 1; an error that recurs on every run, such as a bad value, needs the batch removed by hand),
 stays in `landing/` for the next run, and so do the fact batches behind a failed identity batch
 (or one left in `landing/` as `unknown_contract`, or one in a table `--tables` leaves out),
 instead of being quarantined as `unknown_entity`. Those deferrals are `errors` entries too (no
@@ -274,7 +277,13 @@ exactly, so re-emit bit-identical floats) are skipped and counted (`skipped_rows
 `known_at` with another value quarantines the batch (`conflicting_republish`). Columns of the
 major's first approved definition are compared strictly; columns added by a later minor are compared
 only where the published row holds a value (changing it is a conflict), and filling a NULL in one
-needs a later `known_at` to be recorded.
+needs a later `known_at` to be recorded. Such a fill at the same `known_at` is not written: the report
+lists it under `dropped_enrichments` (`batch_id`, `contract`, `rows`, `columns`); the run exits 3 for
+it only with `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`, because a nightly full-history
+re-emission meets it on every run after the MINOR (the same rows are listed again each night). A
+batch committed to the lake whose directory then fails to move to `_published/` is listed both as
+published and under `errors` (`published; move to _published/ failed: ...`); the next run files it
+under `_duplicates/`.
 
 ## Licence
 
