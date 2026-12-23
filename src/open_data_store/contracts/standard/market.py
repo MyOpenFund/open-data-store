@@ -162,9 +162,12 @@ PRICES = _contract(
             "volume_exact",
             pa.float64(),
             doc="Shares traded as the source sent them, fractional shares kept (volume holds "
-            "the producer's rounding of it); null when the producer does not give it.",
+            "the producer's rounding of it); null when the producer does not give it. Finite "
+            "and not negative (check volume_exact_range).",
         ),
     ),
+    # 1.2.0 (MINOR): reads only the appended volume_exact and accepts NULL there
+    checks=("volume_exact_range",),
 )
 
 CORPORATE_ACTIONS = _contract(

@@ -67,7 +67,7 @@ MARKET_FINGERPRINTS_V1_1 = {
 # prices 1.2.0: nullable volume_exact appended (Marc, 2026-12-02: a MINOR, not a decimal volume)
 MARKET_FINGERPRINTS_V1_2 = {
     **MARKET_FINGERPRINTS_V1_1,
-    "prices": "3ba53d6543e0b59772a330096bcebe30aa1d5f44206e7997216676755ece9571",
+    "prices": "d030b6802b15acf5be78f96de59c0343d3b1a03a5bb8d6df8a7cbb6759676531",
 }
 
 
@@ -525,8 +525,8 @@ def test_prices_1_1_is_an_auto_minor_of_1_0():
 
     from open_data_store.publisher.publish import _additive, _definition
 
-    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1])
-    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-2])
+    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1], checks=())
+    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-2], checks=())
     assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["prices"]
     assert _additive(_definition(v1_0), _definition(v1_1))
 
@@ -544,6 +544,7 @@ def test_prices_row_with_volume_basis_conforms():
 def test_prices_volume_exact_minor():
     col = PRICES.column("volume_exact")
     assert col.type == pa.float64() and col.nullable and col.allowed is None
+    assert PRICES.checks == ("volume_exact_range",)
     assert PRICES.columns[-1].name == "volume_exact"  # appended last: a MINOR
     assert PRICES.column("volume").type == pa.int64()  # unchanged
     assert PRICES.version == "1.2.0"
@@ -554,12 +555,37 @@ def test_prices_1_2_is_an_auto_minor_of_1_1():
 
     from open_data_store.publisher.publish import _additive, _definition
 
-    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1])
+    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1], checks=())
     assert v1_1.fingerprint() == MARKET_FINGERPRINTS_V1_1["prices"]
     assert _additive(_definition(v1_1), _definition(PRICES))
 
 
 def test_prices_row_with_volume_exact_conforms():
-    for exact in (None, 1234.5678, 0.0):
-        row = price_row(volume=1235 if exact else None, volume_exact=exact)
+    for volume, exact in ((None, None), (1235, 1234.5678), (0, 0.0), (None, 5.5)):
+        row = price_row(volume=volume, volume_exact=exact)
         assert conform(PRICES, table(PRICES, [row]), now=NOW).num_rows == 1
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), -5.5])
+def test_prices_volume_exact_must_be_finite_and_non_negative(bad):
+    rows = [price_row(volume_exact=bad), price_row(source_symbol="MSFT", volume_exact=1.5)]
+    with pytest.raises(BatchInvalid, match="volume_exact_out_of_range:1"):
+        conform(PRICES, table(PRICES, rows), now=NOW)
+
+
+def test_prices_1_2_is_an_auto_minor_of_1_0():
+    import dataclasses
+
+    from open_data_store.publisher.publish import _additive, _definition
+
+    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-2], checks=())
+    assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["prices"]
+    assert _additive(_definition(v1_0), _definition(PRICES))
+
+
+def test_prices_row_without_volume_exact_key_is_null():
+    # dict rows through from_pylist (market-data's builder) fill the missing key with NULL
+    row = price_row()
+    row.pop("volume_exact", None)
+    got = conform(PRICES, pa.Table.from_pylist([row], schema=PRICES.schema), now=NOW)
+    assert got.column("volume_exact").to_pylist() == [None]

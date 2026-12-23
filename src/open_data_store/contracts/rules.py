@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -182,6 +183,16 @@ def _check_sic_code(t: pa.Table) -> list[str]:
     return [f"sic_malformed:{bad}"] if bad else []
 
 
+def _check_volume_exact_range(t: pa.Table) -> list[str]:
+    """A stated exact volume is finite and not negative; NULL (not given) passes."""
+    bad = sum(
+        1
+        for v in t["volume_exact"].to_pylist()
+        if v is not None and not (math.isfinite(v) and v >= 0)
+    )
+    return [f"volume_exact_out_of_range:{bad}"] if bad else []
+
+
 # name -> (columns the check reads, check). The declared columns are trusted (the function gets the
 # whole table): the MINOR rule (publisher `_additive`) relies on them, so declare every column read.
 ROW_CHECKS = {
@@ -196,6 +207,7 @@ ROW_CHECKS = {
         _check_calendar_session_order,
     ),
     "sic_code": (("sic",), _check_sic_code),
+    "volume_exact_range": (("volume_exact",), _check_volume_exact_range),
 }
 
 

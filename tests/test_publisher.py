@@ -1651,7 +1651,8 @@ def _released(contract, version):
             for c in INSTRUMENT_IDENTIFIERS.columns
         ),
     }[(contract.name, version)]
-    old = dataclasses.replace(contract, version=version, columns=cols)
+    checks = () if contract.name == "prices" else contract.checks  # 1.2.0 added the only one
+    old = dataclasses.replace(contract, version=version, columns=cols, checks=checks)
     pinned = MARKET_FINGERPRINTS_V1 if version == "1.0.0" else MARKET_FINGERPRINTS_V1_1
     assert old.fingerprint() == pinned[contract.name]
     return old
@@ -1924,3 +1925,33 @@ def test_a_failed_move_after_commit_is_reported_as_published_and_as_an_error(app
     rep = publish_pending(approved, now=NOW)
     assert rep.skipped_duplicates == [obs] and rep.published == [], rep.to_json()
     assert q(approved, "SELECT count(*) FROM lake.ref.entity_identifiers")[0][0] >= 1
+
+
+# --- prices 1.2.0: volume_exact over a published NULL depends on the store's history -----------
+
+
+def test_volume_exact_over_a_1_1_null_is_a_dropped_enrichment(cfg):
+    _published_under(cfg, PRICES, price_row(), "1.1.0")
+    land(cfg, PRICES, [price_row(volume_exact=1_000_000.25)], run_id="r2")
+    rep = publish_pending(cfg, now=NOW)  # the upgraded publisher
+    assert rep.exit_code == 0, rep.to_json()
+    assert [d["columns"] for d in rep.dropped_enrichments] == [["volume_exact"]]
+    with Store.open(cfg) as s:
+        # nothing was written: the published table gains volume_exact only with a 1.2.0 row
+        assert "volume_exact" not in s.read_asof(PRICES.name, NOW).column_names
+    land(cfg, PRICES, [price_row(source_symbol="MSFT", volume_exact=7.5)], run_id="r3")
+    assert publish_pending(cfg, now=NOW).exit_code == 0
+    with Store.open(cfg) as s:
+        got = s.read_asof(PRICES.name, NOW).sort_by("source_symbol")
+        assert got.column("volume_exact").to_pylist() == [None, 7.5]
+
+
+def test_volume_exact_over_a_null_on_a_store_born_at_1_2_is_a_conflict(cfg):
+    approve_contract(cfg, PRICES, "test")
+    declare(cfg, price_row()["source_code"])
+    land(cfg, PRICES, [price_row()])
+    assert publish_pending(cfg, now=NOW).exit_code == 0
+    ref = land(cfg, PRICES, [price_row(volume_exact=1_000_000.25)], run_id="r2")
+    rep = publish_pending(cfg, now=NOW)
+    assert rep.exit_code == 3
+    assert "conflicting_republish" in " ".join(_quarantined(rep)[ref.batch_id])
