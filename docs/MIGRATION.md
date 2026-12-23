@@ -88,8 +88,9 @@ passes).
 
 **Readers.** `load_market_inputs` reads a table published under 1.1.0 with `volume_exact` null.
 The published table itself gains the column only when a 1.2.0 batch writes a row: until then
-`Store.read_asof("prices_v1")` has no `volume_exact`, and a reader that selects
-`PRICES.schema.names` from it fails (`KeyError`). Publish one 1.2.0 `prices` batch before such
+`Store.read_asof("prices_v1")` has no `volume_exact`, and a reader that asks for
+`PRICES.schema.names` fails (`table.select(...)`: `KeyError`; `read_asof(..., columns=...)`:
+`ValueError`, unknown column). Publish one 1.2.0 `prices` batch before such
 readers move to 1.2.0 (step 3 below). `volume` is unchanged; the recipe output
 (`RESOLVED_PRICES_SCHEMA`) does not carry `volume_exact`.
 
@@ -109,8 +110,9 @@ image and the store stack), a batch left pending by one is met by the other. So:
 1. Stop the producers; publish `landing/` until it is empty, with the version that wrote it; dump
    the catalogue.
 2. Move the producer's pin and the store's version to the 1.2.0 release together, then restart.
-3. Let the producer publish its first 1.2.0 `prices` batch before upgrading readers that select
-   the contract's columns from the published table.
+3. Let the producer publish a 1.2.0 `prices` batch that writes at least one new row (`rows` > 0 in
+   the run report; re-emitted sessions write none) before upgrading readers that ask for the
+   contract's columns from the published table.
 4. To recover a lost catalogue, restore a dump; do not rebuild from `landing/_published/`: the
    1.1.0 batches there would be quarantined (as in the 0.5.0 steps below).
 

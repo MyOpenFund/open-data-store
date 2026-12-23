@@ -7,10 +7,10 @@
   2026-12-02: not a decimal `volume`, which would be a MAJOR). New row check `volume_exact_range`:
   a stated value is finite and not negative (added now, the only release where it can come as a
   MINOR). `load_market_inputs` reads 1.1.0 tables with `volume_exact` null; the published table
-  gains the column with the first 1.2.0 row. A publisher on 1.2.0 quarantines `prices` batches
-  written under 1.1.0, and the reverse: producer pin and store move together. Dict rows through
-  `from_pylist` get NULL; `pa.table(mapping, schema=PRICES.schema)` without the column fails.
-  Migration: `docs/MIGRATION.md`.
+  gains the column with the first new row a 1.2.0 batch writes. A publisher on 1.2.0 quarantines
+  `prices` batches written under 1.1.0, and the reverse: producer pin and store move together.
+  Dict rows through `from_pylist` get NULL; `pa.table(mapping, schema=PRICES.schema)` without the
+  column fails. Migration: `docs/MIGRATION.md`.
 - `entity_observations` 1.1.0 (MINOR): a nullable `sic` appended, the SEC SIC code as of
   `valid_date`. A stated code is four ASCII digits, never `0000`; NULL = not stated (before the
   producer's first fetch day, no code, or malformed at the source). The new row check `sic_code`

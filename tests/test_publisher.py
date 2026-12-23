@@ -1944,6 +1944,11 @@ def test_volume_exact_over_a_1_1_null_is_a_dropped_enrichment(cfg):
     with Store.open(cfg) as s:
         got = s.read_asof(PRICES.name, NOW).sort_by("source_symbol")
         assert got.column("volume_exact").to_pylist() == [None, 7.5]
+    # the column now exists and holds NULL for AAPL: a fill there is still a dropped enrichment
+    land(cfg, PRICES, [price_row(volume_exact=1_000_000.5)], run_id="r4")  # not a duplicate batch
+    rep = publish_pending(cfg, now=NOW)
+    assert rep.exit_code == 0
+    assert [d["columns"] for d in rep.dropped_enrichments] == [["volume_exact"]]
 
 
 def test_volume_exact_over_a_null_on_a_store_born_at_1_2_is_a_conflict(cfg):
