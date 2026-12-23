@@ -64,9 +64,16 @@ MARKET_FINGERPRINTS_V1_1 = {
 }
 
 
+# prices 1.2.0: nullable volume_exact appended (Marc, 2026-12-02: a MINOR, not a decimal volume)
+MARKET_FINGERPRINTS_V1_2 = {
+    **MARKET_FINGERPRINTS_V1_1,
+    "prices": "3ba53d6543e0b59772a330096bcebe30aa1d5f44206e7997216676755ece9571",
+}
+
+
 def test_market_fingerprints_pinned():
     six = {c.name: c.fingerprint() for c in MARKET_CONTRACTS if c.name in MARKET_FINGERPRINTS_V1}
-    assert six == MARKET_FINGERPRINTS_V1_1
+    assert six == MARKET_FINGERPRINTS_V1_2
 
 
 def test_profile_contracts_pinned():
@@ -153,7 +160,8 @@ def test_market_contracts_validate():
 def test_common_shape():
     for c in MARKET_CONTRACTS:
         assert c.kind == "fact"
-        assert c.version == ("1.1.0" if c in (INSTRUMENT_IDENTIFIERS, PRICES) else "1.0.0")
+        expected = {INSTRUMENT_IDENTIFIERS: "1.1.0", PRICES: "1.2.0"}.get(c, "1.0.0")
+        assert c.version == expected
         assert c.entity_column_pair is None
         assert c.owner == "open-data-store"
         assert c.licence == "per-source; see the source registry"
@@ -509,8 +517,7 @@ def test_prices_volume_basis_minor():
     assert VOLUME_BASES == ("regular_session", "extended_23h")
     col = PRICES.column("volume_basis")
     assert col.nullable and col.allowed == VOLUME_BASES
-    assert PRICES.columns[-1].name == "volume_basis"  # appended last: a MINOR
-    assert PRICES.version == "1.1.0"
+    assert PRICES.columns[-2].name == "volume_basis"  # appended in 1.1.0
 
 
 def test_prices_1_1_is_an_auto_minor_of_1_0():
@@ -518,9 +525,10 @@ def test_prices_1_1_is_an_auto_minor_of_1_0():
 
     from open_data_store.publisher.publish import _additive, _definition
 
-    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-1])
+    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1])
+    v1_0 = dataclasses.replace(PRICES, version="1.0.0", columns=PRICES.columns[:-2])
     assert v1_0.fingerprint() == MARKET_FINGERPRINTS_V1["prices"]
-    assert _additive(_definition(v1_0), _definition(PRICES))
+    assert _additive(_definition(v1_0), _definition(v1_1))
 
 
 def test_prices_row_with_volume_basis_conforms():
@@ -528,3 +536,30 @@ def test_prices_row_with_volume_basis_conforms():
     assert conform(PRICES, table(PRICES, [row]), now=NOW).num_rows == 1
     with pytest.raises(BatchInvalid, match="value_not_allowed:volume_basis"):
         conform(PRICES, table(PRICES, [price_row(volume_basis="24h")]), now=NOW)
+
+
+# --- exact volume (Marc, 2026-12-02: a nullable float64 MINOR, the integer volume unchanged) -----
+
+
+def test_prices_volume_exact_minor():
+    col = PRICES.column("volume_exact")
+    assert col.type == pa.float64() and col.nullable and col.allowed is None
+    assert PRICES.columns[-1].name == "volume_exact"  # appended last: a MINOR
+    assert PRICES.column("volume").type == pa.int64()  # unchanged
+    assert PRICES.version == "1.2.0"
+
+
+def test_prices_1_2_is_an_auto_minor_of_1_1():
+    import dataclasses
+
+    from open_data_store.publisher.publish import _additive, _definition
+
+    v1_1 = dataclasses.replace(PRICES, version="1.1.0", columns=PRICES.columns[:-1])
+    assert v1_1.fingerprint() == MARKET_FINGERPRINTS_V1_1["prices"]
+    assert _additive(_definition(v1_1), _definition(PRICES))
+
+
+def test_prices_row_with_volume_exact_conforms():
+    for exact in (None, 1234.5678, 0.0):
+        row = price_row(volume=1235 if exact else None, volume_exact=exact)
+        assert conform(PRICES, table(PRICES, [row]), now=NOW).num_rows == 1

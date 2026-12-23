@@ -8,7 +8,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import NOW, fund_row, identifier_row, obs_rows, price_row, table, ts
-from test_market_contracts import MARKET_FINGERPRINTS_V1, MARKET_ID_SCHEMES_V1_0
+from test_market_contracts import (
+    MARKET_FINGERPRINTS_V1,
+    MARKET_FINGERPRINTS_V1_1,
+    MARKET_ID_SCHEMES_V1_0,
+)
 
 from open_data_store.contracts.base import Column, Contract
 from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
@@ -1626,32 +1630,36 @@ def test_batch_of_unknown_contract_stays_pending(approved):
 # two tests pin: if one of them has to change, so do the documents.
 
 OF_A_CHANGED_CONTRACT = pytest.mark.parametrize(
-    ("contract", "rows"),
+    ("contract", "rows", "earlier"),
     [
-        (PRICES, [price_row(), price_row(source_symbol="MSFT")]),
-        (INSTRUMENT_IDENTIFIERS, [identifier_row(), identifier_row(id_value="srcx:TOKB")]),
+        (PRICES, [price_row(), price_row(source_symbol="MSFT")], "1.0.0"),
+        (PRICES, [price_row(), price_row(source_symbol="MSFT")], "1.1.0"),
+        (INSTRUMENT_IDENTIFIERS, [identifier_row(), identifier_row(id_value="srcx:TOKB")], "1.0.0"),
     ],
-    ids=["prices", "instrument_identifiers"],
+    ids=["prices", "prices_1_1", "instrument_identifiers"],
 )
 
 
-def _released_1_0(contract):
-    """The definition open-data-store 0.4.1 shipped."""
+def _released(contract, version):
+    """The definition an earlier release shipped: 1.0.0 (open-data-store 0.4.1), or prices 1.1.0
+    (0.5.0, before volume_exact)."""
     cols = {
-        "prices": PRICES.columns[:-1],
-        "instrument_identifiers": tuple(
+        ("prices", "1.0.0"): PRICES.columns[:-2],
+        ("prices", "1.1.0"): PRICES.columns[:-1],
+        ("instrument_identifiers", "1.0.0"): tuple(
             dataclasses.replace(c, allowed=MARKET_ID_SCHEMES_V1_0) if c.name == "id_scheme" else c
             for c in INSTRUMENT_IDENTIFIERS.columns
         ),
-    }[contract.name]
-    old = dataclasses.replace(contract, version="1.0.0", columns=cols)
-    assert old.fingerprint() == MARKET_FINGERPRINTS_V1[contract.name]
+    }[(contract.name, version)]
+    old = dataclasses.replace(contract, version=version, columns=cols)
+    pinned = MARKET_FINGERPRINTS_V1 if version == "1.0.0" else MARKET_FINGERPRINTS_V1_1
+    assert old.fingerprint() == pinned[contract.name]
     return old
 
 
-def _published_under_1_0(cfg, contract, row):
+def _published_under(cfg, contract, row, version):
     """A store whose sources and first batch were published by the earlier version."""
-    old = _released_1_0(contract)
+    old = _released(contract, version)
     approve_contract(cfg, old, "test")
     declare(cfg, row["source_code"])
     ref = land(cfg, old, [row])
@@ -1665,8 +1673,8 @@ def _quarantined(rep):
 
 
 @OF_A_CHANGED_CONTRACT
-def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows):
-    old, _ = _published_under_1_0(cfg, contract, rows[0])
+def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows, earlier):
+    old, _ = _published_under(cfg, contract, rows[0], earlier)
     pending = land(cfg, old, [rows[1]])
     rep = publish_pending(cfg, now=NOW)  # the upgraded publisher
     assert rep.exit_code == 3 and not rep.published
@@ -1680,8 +1688,10 @@ def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows):
 
 
 @OF_A_CHANGED_CONTRACT
-def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(cfg, contract, rows):
-    _, batch_id = _published_under_1_0(cfg, contract, rows[0])
+def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(
+    cfg, contract, rows, earlier
+):
+    _, batch_id = _published_under(cfg, contract, rows[0], earlier)
     rebuilt = dataclasses.replace(cfg, catalog=cfg.catalog + ".new")  # an empty catalogue
     for table_dir in (cfg.landing / "_published").iterdir():
         for batch in table_dir.iterdir():

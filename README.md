@@ -127,7 +127,9 @@ schemes `sec_series_id`, `sec_class_id` and `lei` (a MINOR the publisher approve
 `prices` 1.1.0 appends a nullable `volume_basis` (`regular_session` or `extended_23h`; null when
 unknown), also a MINOR the publisher approves by itself. Volumes of two bases do not compare:
 Massive counts a 23-hour day from 2026-12-07, a regular-session history does not. A consumer lags
-volume features at a basis change. Prices keep `known_at` = the session close, so a close is
+volume features at a basis change. `prices` 1.2.0 appends a nullable `volume_exact` (float64): the
+volume as the source sent it, fractional shares kept, next to the integer `volume` the producer
+rounded; null when the producer does not give it. Prices keep `known_at` = the session close, so a close is
 usable from the next session by default: an availability rule, not a shifted `known_at`.
 
 **Sources: declared, never enforced.** One install has one owner, and everything in the owner's

@@ -329,8 +329,8 @@ def _prices_with_appended_column(nullable):
 
     return dataclasses.replace(
         PRICES,
-        version="1.1.0",
-        columns=(*PRICES.columns, Column("volume_exact", pa.int64(), nullable=nullable)),
+        version="1.3.0",
+        columns=(*PRICES.columns, Column("later_column", pa.int64(), nullable=nullable)),
     )
 
 
@@ -340,14 +340,14 @@ def test_store_published_under_a_previous_minor_loads_with_null_new_columns(stor
     got = load_market_inputs(store, as_of=LATE)
     assert got.prices.num_rows == 2
     assert got.prices.schema.equals(newer.schema)
-    assert got.prices.column("volume_exact").to_pylist() == [None, None]
+    assert got.prices.column("later_column").to_pylist() == [None, None]
 
 
 def test_missing_required_contract_column_is_a_clear_error(store, monkeypatch):
     monkeypatch.setattr(
         "open_data_store.market.store.PRICES", _prices_with_appended_column(nullable=False)
     )
-    with pytest.raises(ValueError, match="prices_v1.*volume_exact"):
+    with pytest.raises(ValueError, match="prices_v1.*later_column"):
         load_market_inputs(store, as_of=LATE)
 
 

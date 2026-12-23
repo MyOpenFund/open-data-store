@@ -2,6 +2,12 @@
 
 ## Unreleased (after 0.5.0)
 
+- `prices` 1.2.0 (MINOR): a nullable `volume_exact` (float64) appended, the volume as the source
+  sent it, fractional shares kept; `volume` stays the integer the producer rounded (Marc,
+  2026-12-02: not a decimal `volume`, which would be a MAJOR). No row check. Published 1.1.0
+  tables read with `volume_exact` null. A publisher on 1.2.0 quarantines `prices` batches written
+  under 1.1.0, and the reverse: producer pin and store move together. Producers that build rows
+  from `PRICES.schema` must give `volume_exact` (null when unknown). Migration: `docs/MIGRATION.md`.
 - `entity_observations` 1.1.0 (MINOR): a nullable `sic` appended, the SEC SIC code as of
   `valid_date`. A stated code is four ASCII digits, never `0000`; NULL = not stated (before the
   producer's first fetch day, no code, or malformed at the source). The new row check `sic_code`

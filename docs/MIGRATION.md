@@ -80,6 +80,34 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## Next release: `prices` 1.2.0 (`volume_exact`)
+
+No migration for readers: a table published under 1.1.0 reads with `volume_exact` null
+(`load_market_inputs` fills appended nullable columns), and `volume` is unchanged. The publisher
+approves 1.2.0 by itself on the first batch written under it (`auto-minor`).
+
+**Producers.** One that builds `prices` rows from `PRICES.schema` (for example
+`pa.Table.from_pylist(rows, schema=PRICES.schema)` with dict rows) must now give `volume_exact`
+(`None` when unknown), or pyarrow refuses the rows. A producer pinned to a release whose `prices`
+is 1.1.0 keeps writing 1.1.0 batches.
+
+**Batches written under 1.1.0.** A publisher accepts only batches written under exactly its own
+version of a contract, so a 1.2.0 publisher quarantines every `prices` batch written under 1.1.0
+(`batch_written_with_other_contract_definition`, exit 3), and a 1.1.0 publisher does the same to a
+1.2.0 batch. On a store where a producer publishes with its own pinned open-data-store while the
+store's own publisher runs another version over the same `landing/` (the NAS: the market-data
+image and the store stack), a batch left pending by one is met by the other. So:
+
+1. Stop the producers; publish `landing/` until it is empty, with the version that wrote it; dump
+   the catalogue.
+2. Move the producer's pin and the store's version to the 1.2.0 release together, then restart.
+3. To recover a lost catalogue, restore a dump; do not rebuild from `landing/_published/`: the
+   1.1.0 batches there would be quarantined (as in the 0.5.0 steps below).
+
+Re-emitted rows of sessions already published do not gain `volume_exact`: a value over a published
+NULL at the same `known_at` is not written and is listed under `dropped_enrichments` (exit 0 unless
+`OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`). Only sessions published after the upgrade carry it.
+
 ## Next release: `entity_observations` 1.1.0 (`sic`)
 
 `entity_observations` 1.1.0 appends a nullable `sic` (the SEC SIC code, four ASCII digits, never
