@@ -20,6 +20,17 @@
 - A batch committed to the lake whose directory then fails to move to `_published/` is now listed
   as published, with its dropped enrichments, and under `errors` as
   `published; move to _published/ failed: ...` (it used to stop the run).
+- `docs/PUBLIC_API.md` now lists the whole public surface: every name myopenfund-mcp, market-data,
+  company-corpus and macro-data import (read from their `main` on 2026-12-23), the members of
+  public classes they read (`Contract.table_name`, `StoreConfig.from_env`, `BatchRef.batch_id`,
+  `PublishReport.exit_code`...), the entry-point groups and CLI commands, the 0.5.0 profile and
+  catalogue names, and the `Store` methods. `tests/test_public_api.py` fails CI when a listed
+  name or member is removed or renamed, a member changes kind, a callable's parameters change
+  incompatibly (a new parameter must come last with a default), a constant changes type, or an
+  environment name, entry-point group or CLI command changes. Five names are imported from
+  private modules (`market._mapping`, `contracts.standard._common`) and `Store.con` exposes the
+  raw connection: public as used for now, flagged.
+
 - `publish --tables` no longer quarantines fact batches whose entities may be in an identity batch
   the run leaves out: with an identity table outside `--tables` still holding a batch, a fact
   batch with an unresolved entity stays in `landing/`, reported under `errors` as
