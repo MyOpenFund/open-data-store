@@ -80,6 +80,50 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
+## Next release: `prices` 1.2.0 (`volume_exact`)
+
+The publisher approves 1.2.0 by itself on the first batch written under it (`auto-minor`). The new
+row check `volume_exact_range` refuses a stated value that is not finite or is negative (NULL
+passes).
+
+**Readers.** `load_market_inputs` reads a table published under 1.1.0 with `volume_exact` null.
+The published table itself gains the column only when a 1.2.0 batch writes a row: until then
+`Store.read_asof("prices_v1")` has no `volume_exact`, and a reader that asks for
+`PRICES.schema.names` fails (`table.select(...)`: `KeyError`; `read_asof(..., columns=...)`:
+`ValueError`, unknown column). Publish one 1.2.0 `prices` batch before such
+readers move to 1.2.0 (step 3 below). `volume` is unchanged; the recipe output
+(`RESOLVED_PRICES_SCHEMA`) does not carry `volume_exact`.
+
+**Producers.** Rows built from dicts with `pa.Table.from_pylist(rows, schema=PRICES.schema)` get
+NULL for a missing `volume_exact` and keep working. A table built with
+`pa.table(mapping, schema=PRICES.schema)`, or a table without the column, is refused (`KeyError`,
+`missing_columns`): give `volume_exact` (`None` when unknown). A producer pinned to a release whose
+`prices` is 1.1.0 keeps writing 1.1.0 batches.
+
+**Batches written under 1.1.0.** A publisher accepts only batches written under exactly its own
+version of a contract, so a 1.2.0 publisher quarantines every `prices` batch written under 1.1.0
+(`batch_written_with_other_contract_definition`, exit 3), and a 1.1.0 publisher does the same to a
+1.2.0 batch. On a store where a producer publishes with its own pinned open-data-store while the
+store's own publisher runs another version over the same `landing/` (the NAS: the market-data
+image and the store stack), a batch left pending by one is met by the other. So:
+
+1. Stop the producers; publish `landing/` until it is empty, with the version that wrote it; dump
+   the catalogue.
+2. Move the producer's pin and the store's version to the 1.2.0 release together, then restart.
+3. Let the producer publish a 1.2.0 `prices` batch that writes at least one new row (`rows` > 0 in
+   the run report; re-emitted sessions write none) before upgrading readers that ask for the
+   contract's columns from the published table.
+4. To recover a lost catalogue, restore a dump; do not rebuild from `landing/_published/`: the
+   1.1.0 batches there would be quarantined (as in the 0.5.0 steps below).
+
+**Re-emitted sessions.** On a store whose `prices` was first approved before 1.2.0, a re-emitted
+row that fills `volume_exact` over a published NULL at the same `known_at` is not written and is
+listed under `dropped_enrichments` (exit 0 unless `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1`):
+only sessions published after the upgrade carry the value. On a store first approved at 1.2.0 the
+column is strict: the same re-emission is `conflicting_republish` and its batch is quarantined
+(exit 3). A producer that writes NULL there first and fills it later must not re-emit those
+sessions.
+
 ## Next release: `entity_observations` 1.1.0 (`sic`)
 
 `entity_observations` 1.1.0 appends a nullable `sic` (the SEC SIC code, four ASCII digits, never

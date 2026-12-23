@@ -149,7 +149,7 @@ PRICES = _contract(
         ),
     ),
     ("source_code", "source_symbol", "valid_date"),
-    version="1.1.0",
+    version="1.2.0",
     appended=(
         Column(
             "volume_basis",
@@ -158,7 +158,16 @@ PRICES = _contract(
             doc="What volume covers: regular_session or extended_23h; null when unknown. "
             "Volumes of two bases do not compare: lag volume features at a basis change.",
         ),
+        Column(
+            "volume_exact",
+            pa.float64(),
+            doc="Shares traded as the source sent them, fractional shares kept (volume holds "
+            "the producer's rounding of it); null when the producer does not give it. Finite "
+            "and not negative (check volume_exact_range).",
+        ),
     ),
+    # 1.2.0 (MINOR): reads only the appended volume_exact and accepts NULL there
+    checks=("volume_exact_range",),
 )
 
 CORPORATE_ACTIONS = _contract(

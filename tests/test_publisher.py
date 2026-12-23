@@ -8,7 +8,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import NOW, fund_row, identifier_row, obs_rows, price_row, table, ts
-from test_market_contracts import MARKET_FINGERPRINTS_V1, MARKET_ID_SCHEMES_V1_0
+from test_market_contracts import (
+    MARKET_FINGERPRINTS_V1,
+    MARKET_FINGERPRINTS_V1_1,
+    MARKET_ID_SCHEMES_V1_0,
+)
 
 from open_data_store.contracts.base import Column, Contract
 from open_data_store.contracts.standard import ENTITY_OBSERVATIONS, FUNDAMENTALS
@@ -1626,32 +1630,37 @@ def test_batch_of_unknown_contract_stays_pending(approved):
 # two tests pin: if one of them has to change, so do the documents.
 
 OF_A_CHANGED_CONTRACT = pytest.mark.parametrize(
-    ("contract", "rows"),
+    ("contract", "rows", "earlier"),
     [
-        (PRICES, [price_row(), price_row(source_symbol="MSFT")]),
-        (INSTRUMENT_IDENTIFIERS, [identifier_row(), identifier_row(id_value="srcx:TOKB")]),
+        (PRICES, [price_row(), price_row(source_symbol="MSFT")], "1.0.0"),
+        (PRICES, [price_row(), price_row(source_symbol="MSFT")], "1.1.0"),
+        (INSTRUMENT_IDENTIFIERS, [identifier_row(), identifier_row(id_value="srcx:TOKB")], "1.0.0"),
     ],
-    ids=["prices", "instrument_identifiers"],
+    ids=["prices", "prices_1_1", "instrument_identifiers"],
 )
 
 
-def _released_1_0(contract):
-    """The definition open-data-store 0.4.1 shipped."""
+def _released(contract, version):
+    """The definition an earlier release shipped: 1.0.0 (open-data-store 0.4.1), or prices 1.1.0
+    (0.5.0, before volume_exact)."""
     cols = {
-        "prices": PRICES.columns[:-1],
-        "instrument_identifiers": tuple(
+        ("prices", "1.0.0"): PRICES.columns[:-2],
+        ("prices", "1.1.0"): PRICES.columns[:-1],
+        ("instrument_identifiers", "1.0.0"): tuple(
             dataclasses.replace(c, allowed=MARKET_ID_SCHEMES_V1_0) if c.name == "id_scheme" else c
             for c in INSTRUMENT_IDENTIFIERS.columns
         ),
-    }[contract.name]
-    old = dataclasses.replace(contract, version="1.0.0", columns=cols)
-    assert old.fingerprint() == MARKET_FINGERPRINTS_V1[contract.name]
+    }[(contract.name, version)]
+    checks = () if contract.name == "prices" else contract.checks  # 1.2.0 added the only one
+    old = dataclasses.replace(contract, version=version, columns=cols, checks=checks)
+    pinned = MARKET_FINGERPRINTS_V1 if version == "1.0.0" else MARKET_FINGERPRINTS_V1_1
+    assert old.fingerprint() == pinned[contract.name]
     return old
 
 
-def _published_under_1_0(cfg, contract, row):
+def _published_under(cfg, contract, row, version):
     """A store whose sources and first batch were published by the earlier version."""
-    old = _released_1_0(contract)
+    old = _released(contract, version)
     approve_contract(cfg, old, "test")
     declare(cfg, row["source_code"])
     ref = land(cfg, old, [row])
@@ -1665,8 +1674,8 @@ def _quarantined(rep):
 
 
 @OF_A_CHANGED_CONTRACT
-def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows):
-    old, _ = _published_under_1_0(cfg, contract, rows[0])
+def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows, earlier):
+    old, _ = _published_under(cfg, contract, rows[0], earlier)
     pending = land(cfg, old, [rows[1]])
     rep = publish_pending(cfg, now=NOW)  # the upgraded publisher
     assert rep.exit_code == 3 and not rep.published
@@ -1680,8 +1689,10 @@ def test_batch_pending_at_an_upgrade_is_quarantined(cfg, contract, rows):
 
 
 @OF_A_CHANGED_CONTRACT
-def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(cfg, contract, rows):
-    _, batch_id = _published_under_1_0(cfg, contract, rows[0])
+def test_rebuild_from_published_quarantines_batches_of_an_earlier_minor(
+    cfg, contract, rows, earlier
+):
+    _, batch_id = _published_under(cfg, contract, rows[0], earlier)
     rebuilt = dataclasses.replace(cfg, catalog=cfg.catalog + ".new")  # an empty catalogue
     for table_dir in (cfg.landing / "_published").iterdir():
         for batch in table_dir.iterdir():
@@ -1914,3 +1925,38 @@ def test_a_failed_move_after_commit_is_reported_as_published_and_as_an_error(app
     rep = publish_pending(approved, now=NOW)
     assert rep.skipped_duplicates == [obs] and rep.published == [], rep.to_json()
     assert q(approved, "SELECT count(*) FROM lake.ref.entity_identifiers")[0][0] >= 1
+
+
+# --- prices 1.2.0: volume_exact over a published NULL depends on the store's history -----------
+
+
+def test_volume_exact_over_a_1_1_null_is_a_dropped_enrichment(cfg):
+    _published_under(cfg, PRICES, price_row(), "1.1.0")
+    land(cfg, PRICES, [price_row(volume_exact=1_000_000.25)], run_id="r2")
+    rep = publish_pending(cfg, now=NOW)  # the upgraded publisher
+    assert rep.exit_code == 0, rep.to_json()
+    assert [d["columns"] for d in rep.dropped_enrichments] == [["volume_exact"]]
+    with Store.open(cfg) as s:
+        # nothing was written: the published table gains volume_exact only with a 1.2.0 row
+        assert "volume_exact" not in s.read_asof(PRICES.name, NOW).column_names
+    land(cfg, PRICES, [price_row(source_symbol="MSFT", volume_exact=7.5)], run_id="r3")
+    assert publish_pending(cfg, now=NOW).exit_code == 0
+    with Store.open(cfg) as s:
+        got = s.read_asof(PRICES.name, NOW).sort_by("source_symbol")
+        assert got.column("volume_exact").to_pylist() == [None, 7.5]
+    # the column now exists and holds NULL for AAPL: a fill there is still a dropped enrichment
+    land(cfg, PRICES, [price_row(volume_exact=1_000_000.5)], run_id="r4")  # not a duplicate batch
+    rep = publish_pending(cfg, now=NOW)
+    assert rep.exit_code == 0
+    assert [d["columns"] for d in rep.dropped_enrichments] == [["volume_exact"]]
+
+
+def test_volume_exact_over_a_null_on_a_store_born_at_1_2_is_a_conflict(cfg):
+    approve_contract(cfg, PRICES, "test")
+    declare(cfg, price_row()["source_code"])
+    land(cfg, PRICES, [price_row()])
+    assert publish_pending(cfg, now=NOW).exit_code == 0
+    ref = land(cfg, PRICES, [price_row(volume_exact=1_000_000.25)], run_id="r2")
+    rep = publish_pending(cfg, now=NOW)
+    assert rep.exit_code == 3
+    assert "conflicting_republish" in " ".join(_quarantined(rep)[ref.batch_id])
