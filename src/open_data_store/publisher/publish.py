@@ -693,10 +693,13 @@ class _Run:
         conflicts: dict | None = None,
         conflicts_error: str | None = None,
     ) -> None:
-        # a batch moved back from quarantine may still hold the rows of its last refusal
-        (path / CONFLICTS).unlink(missing_ok=True)
-        if conflicts is not None:
-            (path / CONFLICTS).write_text(json.dumps(conflicts, indent=2))
+        try:
+            # a batch moved back from quarantine may still hold the rows of its last refusal
+            (path / CONFLICTS).unlink(missing_ok=True)
+            if conflicts is not None:
+                (path / CONFLICTS).write_text(json.dumps(conflicts, indent=2))
+        except OSError as exc:  # a help to the operator, never the outcome
+            conflicts_error = type(exc).__name__
         reason = {"reasons": reasons, "run_id": self.rep.run_id}
         if conflicts_error is not None:
             reason["conflicts_error"] = conflicts_error

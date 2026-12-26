@@ -7,7 +7,8 @@
   key, `known_at`, the published row's batch and the stored and sent value of each column in
   conflict. `OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS` (`StoreConfig.quarantine_sample_rows`) sets how
   many, default 20, `0` for none. The file is as private as the batch: the run report, the command's
-  output and `reason.json` are unchanged. What is refused, and why, is unchanged too.
+  output are unchanged, and `reason.json` only gains `conflicts_error` (an error type) when the file
+  could not be made. What is refused, and why, is unchanged.
 
 - `prices` 1.2.0 (MINOR): a nullable `volume_exact` (float64) appended, the volume as the source
   sent it, fractional shares kept; `volume` stays the integer the producer rounded (Marc,

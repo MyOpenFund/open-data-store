@@ -56,7 +56,8 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
     (`OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS`, default 20) the key, the `known_at`, the published
     row's batch, and each column that makes the conflict with its stored and sent value, as text. It
     stays in the quarantine directory, as private as the batch: the run report, the command's
-    output and `reason.json` never hold a key or a value.
+    output and `reason.json` never hold a key or a value. When the file cannot be made, the batch is
+    refused all the same and `reason.json` says so under `conflicts_error` (an error type).
   * Values are compared exactly (null-safe): a producer must re-emit bit-identical values,
     floats included; a recomputed float that differs in its last bit is a conflict.
   * Columns of the major's *first approved definition* (lowest approved version in

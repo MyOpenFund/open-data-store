@@ -40,7 +40,8 @@ class StoreConfig:
         run report lists it under `dropped_enrichments`. False (default): reported only, the exit
         code is unchanged, so a nightly full-history re-emission is not degraded. True: such a run
         exits 3 (degraded).
-    quarantine_sample_rows: how many rows of a `conflicting_republish` batch are written, with the
+    quarantine_sample_rows: how many entries (a sent row against a published one)
+        of a `conflicting_republish` batch are written, with the
         stored and the sent values, to `conflicts.json` in its quarantine directory (private like
         the batch itself; the run report never holds them). 0 writes no file.
     """

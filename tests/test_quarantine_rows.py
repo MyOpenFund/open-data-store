@@ -180,6 +180,33 @@ def test_a_failure_to_collect_the_rows_never_changes_the_outcome(market, monkeyp
     }
 
 
+@pytest.mark.parametrize("batches", [1, 2])
+def test_a_failure_to_write_the_rows_never_changes_the_outcome(market, monkeypatch, batches):
+    cfg, _ = market
+    real = publish.Path.write_text
+
+    def full(self, *a, **k):
+        if self.name == "conflicts.json":
+            raise OSError(28, "No space left on device")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(publish.Path, "write_text", full)
+    if batches == 2:
+        land(cfg, PRICES, [_price(source_symbol="X9")], run_id="r3")
+    rep, qdir = _refused(cfg, [_price(valid_date=DAYS[0], close=9.125)])
+    assert (rep.errors, rep.exit_code, len(rep.published)) == ([], 3, batches - 1)
+    assert json.loads((qdir / "reason.json").read_text())["conflicts_error"] == "OSError"
+
+
+def test_a_query_that_fails_leaves_the_run_going(market, monkeypatch):
+    cfg, _ = market
+    monkeypatch.setattr(publish, "_as_text", lambda *a: "no_such_function(1)")
+    land(cfg, PRICES, [_price(source_symbol="X9")], run_id="r3")
+    rep, qdir = _refused(cfg, [_price(valid_date=DAYS[0], close=9.125)])
+    assert (rep.errors, len(rep.published)) == ([], 1)
+    assert json.loads((qdir / "reason.json").read_text())["conflicts_error"] == "CatalogException"
+
+
 def _move_back(cfg, qdir):
     dest = cfg.landing / qdir.parent.name / qdir.name
     dest.parent.mkdir(exist_ok=True)
