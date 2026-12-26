@@ -55,6 +55,7 @@ If PyPI got the package but the tag is missing, re-run the failed job from Actio
 | `OPEN_DATA_STORE_RESOLVING_SCHEMES` | Identifier schemes that may merge entities, default `cik,lei,isin,figi,cb_code,national_id` |
 | `OPEN_DATA_STORE_SINGLE_VALUED_SCHEMES` | Schemes an entity holds one value of, default `cik,lei,cb_code` |
 | `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE` | `1` makes a publish run that drops a MINOR enrichment (see below) exit 3; default `0`: listed in the report only |
+| `OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS` | rows of a refused `conflicting_republish` batch written with their stored and sent values to `conflicts.json`, in its quarantine directory (default 20; `0`: no file) |
 
 ## Reader interface (stable for v0.x)
 
@@ -279,7 +280,8 @@ stay in `landing/` and are counted per table in `left_pending` of the report (`{
 Producers may re-emit full history: rows already published with the same values (compared
 exactly, so re-emit bit-identical floats) are skipped and counted (`skipped_rows` in the report,
 `rows_skipped` in `ref.batches`, where `rows` counts only the inserted rows); the same key and
-`known_at` with another value quarantines the batch (`conflicting_republish`). Columns of the
+`known_at` with another value quarantines the batch (`conflicting_republish`; `conflicts.json` in its
+quarantine directory shows the first rows, stored value against sent value). Columns of the
 major's first approved definition are compared strictly; columns added by a later minor are compared
 only where the published row holds a value (changing it is a conflict), and filling a NULL in one
 needs a later `known_at` to be recorded. Such a fill at the same `known_at` is not written: the report

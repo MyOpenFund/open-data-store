@@ -52,6 +52,12 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
   resolved `entity_id`): identical rows are skipped and counted (`rows_skipped`), new rows are
   published, and a row with the same key and `known_at` but another value quarantines the batch
   (`conflicting_republish:<n>`).
+  * Such a batch gets a `conflicts.json` beside its `reason.json`: for the first rows
+    (`OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS`, default 20) the key, the `known_at`, the published
+    row's batch, and each column that makes the conflict with its stored and sent value, as text. It
+    stays in the quarantine directory, as private as the batch: the run report, the command's
+    output and `reason.json` never hold a key or a value. When the file cannot be made, the batch is
+    refused all the same and `reason.json` says so under `conflicts_error` (an error type).
   * Values are compared exactly (null-safe): a producer must re-emit bit-identical values,
     floats included; a recomputed float that differs in its last bit is a conflict.
   * Columns of the major's *first approved definition* (lowest approved version in
@@ -68,7 +74,7 @@ producer ──writer──▶ landing/<table>/<batch_id>/{data.parquet, batch.j
 * **Recovering a quarantined batch:** fix the cause (approve the contract, fix the producer and
   land a new batch, or for an identity conflict correct the source data), then either land a new
   batch or move the directory back from `_quarantine/<table>/` to `landing/<table>/` and delete
-  its `reason.json`. The publisher audits it again from scratch.
+  its `reason.json` (the publisher removes a `conflicts.json` of an earlier refusal itself). The publisher audits it again from scratch.
 * A writer killed mid-write leaves a `landing/<table>/.tmp-*` directory; the publisher ignores
   these, and they can be deleted when no writer is running.
 * **The reader** attaches the lake read-only, pins every session (each query's cursor too) to UTC,

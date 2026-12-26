@@ -23,6 +23,8 @@ publisher. It runs the same on a laptop, a NAS or a rented server.
    A batch published without an approved contract is quarantined and moved to
    `landing/_quarantine/`; `push_landing.py` will not copy it again, so move it back into
    `landing/<table>/` by hand once the contract is approved.
+   A batch refused because it contradicts published rows (`conflicting_republish`) shows the first
+   of them in `conflicts.json` there: stored and sent values, so keep that folder private.
    Market data needs the `sources` contract approved too (`sources:1`), and a published
    declaration for each `source_code` before its market batches publish: a market batch of an
    undeclared code is not quarantined, it stays in `landing/` with an `undeclared_source` error in

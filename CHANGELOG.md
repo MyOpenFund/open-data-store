@@ -2,6 +2,14 @@
 
 ## Unreleased (after 0.5.0)
 
+- A batch refused with `conflicting_republish` now shows its rows: `conflicts.json`, beside
+  `reason.json` in `landing/_quarantine/<table>/<batch>/`, gives for the first conflicting rows the
+  key, `known_at`, the published row's batch and the stored and sent value of each column in
+  conflict. `OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS` (`StoreConfig.quarantine_sample_rows`) sets how
+  many, default 20, `0` for none. The file is as private as the batch: the run report, the command's
+  output are unchanged, and `reason.json` only gains `conflicts_error` (an error type) when the file
+  could not be made. What is refused, and why, is unchanged.
+
 - `prices` 1.2.0 (MINOR): a nullable `volume_exact` (float64) appended, the volume as the source
   sent it, fractional shares kept; `volume` stays the integer the producer rounded (Marc,
   2026-12-02: not a decimal `volume`, which would be a MAJOR). New row check `volume_exact_range`:
