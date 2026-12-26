@@ -80,7 +80,60 @@ prefix groups the MyOpenFund packages). Only the distribution name changes: the 
   same git URL and `OPEN_DATA_STORE_REF` as before; pip refuses a direct reference whose name
   differs from the built metadata, so use a ref at or after this rename.
 
-## Next release: `prices` 1.2.0 (`volume_exact`)
+## 0.6.0: upgrading
+
+Two contracts gain a nullable column, both approved by themselves on the first batch written under
+them: `prices` 1.2.0 (`volume_exact`) and `entity_observations` 1.1.0 (`sic`). Each has its section
+below; what they share is that **a publisher quarantines a batch written under any other version of
+its contract**, so producers and store move together, from an empty `landing/`.
+
+| Contract | 0.4.x | 0.5.0 | 0.6.0 |
+|---|---|---|---|
+| `prices` | 1.0.0 | 1.1.0 | 1.2.0 |
+| `entity_observations` | 1.0.0 | 1.0.0 | 1.1.0 |
+| `instrument_identifiers` | 1.0.0 | 1.1.0 | 1.1.0 |
+| `instrument_profiles`, `catalog_members` | absent | 1.0.0 | 1.0.0 |
+
+Every other contract keeps its version, its fingerprint and its approval.
+
+**Straight from 0.4.x.** 0.5.0 can be skipped: a store whose `prices` is approved at 1.0.0 takes
+1.2.0 as one MINOR, and its table gains `volume_basis` and `volume_exact` with the first new row.
+
+1. Stop every producer. Publish `landing/` with the old version until it is empty, and move out of it
+   what cannot publish. Dump the catalogue.
+2. Set the store to 0.6.0 (`OPEN_DATA_STORE_REF` on the NAS stack) and the producers to releases that
+   require it (market-data 0.3.0, a company-corpus release that writes `sic`), in the same step.
+3. From 0.4.x only: add `instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE`, with
+   `OPEN_DATA_STORE_APPROVED_BY`, before a producer lands them.
+4. Start the store with an empty `landing/` first: `open-data-store contracts list` prints the versions
+   of the table above. Then start the producers.
+5. Upgrade the readers that ask for the contract's columns once a 1.2.0 `prices` batch has written a row
+   (section below).
+
+**Going back** needs no restore: from an empty `landing/`, an older version put back publishes again
+under its own approved definition, on the table that gained the columns (null in its rows). Checked
+0.4.1 → 0.6.0 → 0.4.1 → 0.6.0 on `prices`. Producers and store move back together, as they moved
+forward. Restore the dump only to undo what was published since.
+
+**What an operator sees change:**
+
+- A batch refused with `conflicting_republish` gets a `conflicts.json` beside its `reason.json`, with the
+  key and the stored and sent values of the first rows in conflict. It is on by default (20 rows).
+  `OPEN_DATA_STORE_QUARANTINE_SAMPLE_ROWS` in the publisher's environment sets another number, `0` writes
+  no file; a value that is not a whole number of 0 or more stops the command. The compose recipe does
+  not pass the variable: add it to the `publish` service to change the default. The file holds values
+  of the store: keep `landing/_quarantine/` as private as the batches. Quarantined batches from before
+  the upgrade get no file; one moved back to `landing/` and refused again does.
+- `publish --tables` leaves a fact batch pending (exit 1) instead of quarantining it (exit 3) when its
+  entities may be in an identity batch the run leaves out.
+- An error on one batch that is not a database error no longer ends the run: the batch stays in
+  `landing/`, listed under `errors` (exit 1), and the others publish.
+- The run report has a `dropped_enrichments` list. `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1` makes
+  such a run exit 3; the default keeps exit 0.
+- The compose recipe passes the publisher's password as `PGPASSWORD`, no longer inside
+  `OPEN_DATA_STORE_CATALOG`. Same `.env` keys.
+
+## 0.6.0: `prices` 1.2.0 (`volume_exact`)
 
 The publisher approves 1.2.0 by itself on the first batch written under it (`auto-minor`). The new
 row check `volume_exact_range` refuses a stated value that is not finite or is negative (NULL
@@ -98,10 +151,10 @@ readers move to 1.2.0 (step 3 below). `volume` is unchanged; the recipe output
 NULL for a missing `volume_exact` and keep working. A table built with
 `pa.table(mapping, schema=PRICES.schema)`, or a table without the column, is refused (`KeyError`,
 `missing_columns`): give `volume_exact` (`None` when unknown). A producer pinned to a release whose
-`prices` is 1.1.0 keeps writing 1.1.0 batches.
+`prices` is 1.1.0 (or 1.0.0) keeps writing batches of that version.
 
-**Batches written under 1.1.0.** A publisher accepts only batches written under exactly its own
-version of a contract, so a 1.2.0 publisher quarantines every `prices` batch written under 1.1.0
+**Batches written under 1.1.0 or 1.0.0.** A publisher accepts only batches written under exactly its own
+version of a contract, so a 1.2.0 publisher quarantines every `prices` batch written under an earlier one
 (`batch_written_with_other_contract_definition`, exit 3), and a 1.1.0 publisher does the same to a
 1.2.0 batch. On a store where a producer publishes with its own pinned open-data-store while the
 store's own publisher runs another version over the same `landing/` (the NAS: the market-data
@@ -124,7 +177,7 @@ column is strict: the same re-emission is `conflicting_republish` and its batch 
 (exit 3). A producer that writes NULL there first and fills it later must not re-emit those
 sessions.
 
-## Next release: `entity_observations` 1.1.0 (`sic`)
+## 0.6.0: `entity_observations` 1.1.0 (`sic`)
 
 `entity_observations` 1.1.0 appends a nullable `sic` (the SEC SIC code, four ASCII digits, never
 `0000`; NULL = not stated) and the row check `sic_code` that refuses an empty or malformed code.
