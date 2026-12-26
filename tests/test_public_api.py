@@ -246,6 +246,7 @@ SIGNATURES = {
         "resolving_schemes:pk=",
         "single_valued_schemes:pk=",
         "dropped_enrichments_degrade:pk=",
+        "quarantine_sample_rows:pk=",
     ),
     "open_data_store.config.StoreConfig.from_env": (),
     "open_data_store.contracts.base.Column": (

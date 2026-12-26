@@ -13,7 +13,7 @@ import json
 import re
 import shutil
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +55,10 @@ from open_data_store.writer.batch import DATA, MANIFEST, batch_id_for, content_h
 EXIT_OK, EXIT_FATAL, EXIT_DEGRADED = 0, 1, 3  # silent-failure doctrine
 BATCH_ID_RE = re.compile(r"[0-9a-f]{32}")
 LOCK = ".publisher.lock"
+REASON = "reason.json"
+# Rows of a conflicting batch with their stored and sent values. In the quarantine directory only,
+# next to the data file that already holds them; never in a report, an error text or a log.
+CONFLICTS = "conflicts.json"
 DEFERRED = "deferred: an identity batch failed in this run"
 # A fact batch with unknown entities while `tables` leaves out an identity table holding batches:
 # its entities may be in one of them, so it waits for a run that includes the identity table.
@@ -297,37 +301,34 @@ def _first_columns(con, c: Contract) -> list[str]:
         return [col.name for col in c.columns]
 
 
-def _split_known(
-    con, c: Contract, out: pa.Table
-) -> tuple[pa.Table, int, int, tuple[int, list[str]]]:
-    """Row-level idempotence for fact contracts (chantier 8, spec §2).
+@dataclass(frozen=True)
+class _Comparison:
+    """How a batch's rows are compared with the published ones of the same (key, known_at).
 
-    A row whose (natural_key, known_at) is already published is skipped when an identical row
-    exists, and counted as a conflict otherwise: a value cannot change without a later known_at.
-    Values are compared exactly (null-safe), so a producer must re-emit bit-identical values,
-    floats included. Columns of the major's first approved definition are compared strictly
-    (intersected with the published table). Columns added by a later MINOR are compared only
-    where the published row holds a value: old rows holding NULL in them are still skipped, but
-    changing a published value is a conflict. Enriching a NULL in such a column at the same
-    known_at is skipped and the new value is NOT written; it needs a later known_at to be
-    recorded; such rows are counted, with their columns, in the fourth value. The lookup is scoped
-    to the batch's values of the natural-key columns among the entity column pair and the
-    partition columns, so its cost follows the batch, not the table, and it depends neither on
-    entity resolution nor on columns outside the key.
-    Returns (rows to insert, rows skipped, rows conflicting, (rows with a dropped enrichment,
-    columns concerned)).
-    """
-    none: tuple[int, list[str]] = (0, [])
-    if c.kind != "fact" or out.num_rows == 0:
-        return out, 0, 0, none
-    have = _published_columns(con, c)
-    if have is None:
-        return out, 0, 0, none
+    `where` scopes the published side (alias t) and `on` joins it to `_incoming` (alias i)."""
+
+    key: list[str]
+    strict: list[str]  # columns of the major's first approved definition
+    added: list[str]  # columns a later MINOR added
+    where: str
+    on: str
+
+    def differs(self, name: str) -> str:
+        """SQL: this column makes the row a conflict (strictly, or over a published value)."""
+        n = quote_ident(name)
+        sql = f"t.{n} IS DISTINCT FROM i.{n}"
+        return sql if name in self.strict else f"(t.{n} IS NOT NULL AND {sql})"
+
+    @property
+    def same(self) -> str:
+        parts = [f"NOT {self.differs(n)}" for n in (*self.strict, *self.added)]
+        return " AND ".join(parts) or "TRUE"
+
+
+def _comparison(con, c: Contract, out: pa.Table, have: set[str]) -> _Comparison:
     key = [*c.natural_key, "known_at"]
     first = _first_columns(con, c)
     comparable = [n for n in out.column_names if n not in key and n not in RESERVED and n in have]
-    strict = [n for n in comparable if n in first]
-    added = [n for n in comparable if n not in first]
     scoped = [
         s
         for s in dict.fromkeys([*(c.entity_column_pair or ()), *c.partition_by])
@@ -338,38 +339,128 @@ def _split_known(
         f"EXISTS (SELECT 1 FROM _incoming AS x WHERE x.{qi(s)} IS NOT DISTINCT FROM t.{qi(s)})"
         for s in scoped
     )
-    same = (
-        " AND ".join(
-            [f"t.{qi(n)} IS NOT DISTINCT FROM i.{qi(n)}" for n in strict]
-            + [f"(t.{qi(n)} IS NULL OR t.{qi(n)} IS NOT DISTINCT FROM i.{qi(n)})" for n in added]
-        )
-        or "TRUE"
+    return _Comparison(
+        key=key,
+        strict=[n for n in comparable if n in first],
+        added=[n for n in comparable if n not in first],
+        where=where or "TRUE",
+        on=" AND ".join(f"t.{qi(k)} = i.{qi(k)}" for k in key),
     )
-    on = " AND ".join(f"t.{qi(k)} = i.{qi(k)}" for k in key)
+
+
+@dataclass(frozen=True)
+class _Known:
+    """What `_split_known` found: rows to insert, rows skipped, positions of the conflicting rows,
+    rows with a dropped enrichment and the columns concerned."""
+
+    new: pa.Table
+    skipped: int = 0
+    conflicts: tuple[int, ...] = ()
+    lost: int = 0
+    lost_columns: tuple[str, ...] = ()
+
+
+def _split_known(con, c: Contract, out: pa.Table) -> _Known:
+    """Row-level idempotence for fact contracts (chantier 8, spec §2).
+
+    A row whose (natural_key, known_at) is already published is skipped when an identical row
+    exists, and counted as a conflict otherwise: a value cannot change without a later known_at.
+    Values are compared exactly (null-safe), so a producer must re-emit bit-identical values,
+    floats included. Columns of the major's first approved definition are compared strictly
+    (intersected with the published table). Columns added by a later MINOR are compared only
+    where the published row holds a value: old rows holding NULL in them are still skipped, but
+    changing a published value is a conflict. Enriching a NULL in such a column at the same
+    known_at is skipped and the new value is NOT written; it needs a later known_at to be
+    recorded; such rows are counted, with their columns, in `lost`. The lookup is scoped
+    to the batch's values of the natural-key columns among the entity column pair and the
+    partition columns, so its cost follows the batch, not the table, and it depends neither on
+    entity resolution nor on columns outside the key.
+    """
+    if c.kind != "fact" or out.num_rows == 0:
+        return _Known(out)
+    have = _published_columns(con, c)
+    if have is None:
+        return _Known(out)
+    cmp = _comparison(con, c, out, have)
+    qi, same = quote_ident, cmp.same
     # per MINOR-added column: an identical match whose published value is NULL where the
     # incoming row holds one (the enrichment that is skipped, not written). A column of the batch
     # that the table does not have yet (the first batches after the MINOR) is NULL in every
     # published row.
-    missing = [n for n in out.column_names if n not in key and n not in RESERVED and n not in have]
+    missing = [
+        n for n in out.column_names if n not in cmp.key and n not in RESERVED and n not in have
+    ]
     dropped = "".join(
-        f", bool_or(({same}) AND t.{qi(n)} IS NULL AND i.{qi(n)} IS NOT NULL)" for n in added
+        f", bool_or(({same}) AND t.{qi(n)} IS NULL AND i.{qi(n)} IS NOT NULL)" for n in cmp.added
     ) + "".join(f", bool_or(({same}) AND i.{qi(n)} IS NOT NULL)" for n in missing)
-    added = [*added, *missing]
+    enrichable = [*cmp.added, *missing]
     incoming = out.append_column("_row", pa.array(range(out.num_rows), pa.int64()))
     with registered(con, "_incoming", incoming):
         matched = con.execute(
             f"SELECT i._row, bool_or({same}){dropped} FROM _incoming AS i JOIN "
-            f"(SELECT * FROM {_fq(c)} AS t WHERE {where or 'TRUE'}) AS t ON {on} "
+            f"(SELECT * FROM {_fq(c)} AS t WHERE {cmp.where}) AS t ON {cmp.on} "
             "GROUP BY i._row"
         ).fetchall()
     if not matched:
-        return out, 0, 0, none
-    skipped = sum(1 for r in matched if r[1])
+        return _Known(out)
     lost = [r for r in matched if r[1] and any(r[2:])]
-    columns = [n for j, n in enumerate(added) if any(r[2 + j] for r in lost)]
     known = pa.array(sorted(r[0] for r in matched), pa.int64())
     keep = pc.invert(pc.is_in(pa.array(range(out.num_rows), pa.int64()), value_set=known))
-    return out.filter(keep), skipped, len(matched) - skipped, (len(lost), columns)
+    return _Known(
+        new=out.filter(keep),
+        skipped=sum(1 for r in matched if r[1]),
+        conflicts=tuple(sorted(r[0] for r in matched if not r[1])),
+        lost=len(lost),
+        lost_columns=tuple(n for j, n in enumerate(enrichable) if any(r[2 + j] for r in lost)),
+    )
+
+
+def _as_text(alias: str, name: str, type_: pa.DataType) -> str:
+    """SQL: the value as text. A double prints so that it reads back identical; an instant in UTC
+    whatever the session's time zone (the publisher's is not pinned)."""
+    col = f"{alias}.{quote_ident(name)}"
+    if pa.types.is_timestamp(type_) and type_.tz is not None:
+        return f"strftime({col} AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ')"
+    return f"CAST({col} AS VARCHAR)"
+
+
+def _conflict_sample(
+    con, c: Contract, out: pa.Table, conflicts: Sequence[int], limit: int
+) -> list[dict]:
+    """The first `limit` conflicting rows of `out` against the published row they contradict:
+    key, known_at, the published row's batch and, per column that makes the conflict (the rule of
+    `_split_known`), the stored and the sent value as text. One entry per published row met."""
+    have = _published_columns(con, c)
+    if have is None or not conflicts or limit < 1:
+        return []
+    cmp = _comparison(con, c, out, have)
+    columns = [*cmp.strict, *cmp.added]
+    types = {f.name: f.type for f in out.schema}
+    select = ["t.batch_id", *(_as_text("i", k, types[k]) for k in cmp.key)]
+    for n in columns:
+        select += [cmp.differs(n), _as_text("t", n, types[n]), _as_text("i", n, types[n])]
+    rows = pa.array(conflicts[:limit], pa.int64())
+    incoming = out.take(rows).append_column("_row", rows)
+    with registered(con, "_incoming", incoming):
+        found = con.execute(
+            f"SELECT {', '.join(select)} FROM _incoming AS i JOIN "
+            f"(SELECT * FROM {_fq(c)} AS t WHERE {cmp.where}) AS t ON {cmp.on} "
+            f"ORDER BY i._row, t.batch_id LIMIT {int(limit)}"
+        ).fetchall()
+    sample = []
+    for batch_id, *rest in found:
+        key = dict(zip(cmp.key, rest, strict=False))
+        known_at = key.pop("known_at")
+        values = rest[len(cmp.key) :]
+        changed = {
+            n: {"stored": values[3 * j + 1], "sent": values[3 * j + 2]}
+            for j, n in enumerate(columns)
+            if values[3 * j]
+        }
+        sample.append(
+            {"key": key, "known_at": known_at, "stored_batch_id": batch_id, "changed": changed}
+        )
+    return sample
 
 
 def _ensure_table(con, c: Contract, sample: pa.Table) -> None:
@@ -593,13 +684,45 @@ class _Run:
         rows = self.con.execute(f"SELECT DISTINCT source_code FROM {_fq(SOURCES)}").fetchall()
         return {r[0] for r in rows}
 
-    def quarantine(self, path: Path, m: dict | None, reasons: list[str]) -> None:
-        (path / "reason.json").write_text(
-            json.dumps({"reasons": reasons, "run_id": self.rep.run_id})
-        )
+    def quarantine(
+        self,
+        path: Path,
+        m: dict | None,
+        reasons: list[str],
+        *,
+        conflicts: dict | None = None,
+        conflicts_error: str | None = None,
+    ) -> None:
+        # a batch moved back from quarantine may still hold the rows of its last refusal
+        (path / CONFLICTS).unlink(missing_ok=True)
+        if conflicts is not None:
+            (path / CONFLICTS).write_text(json.dumps(conflicts, indent=2))
+        reason = {"reasons": reasons, "run_id": self.rep.run_id}
+        if conflicts_error is not None:
+            reason["conflicts_error"] = conflicts_error
+        (path / REASON).write_text(json.dumps(reason))
         _move(path, self.cfg.landing, "_quarantine", path.parent.name, path.name, self.rep.run_id)
         self.rep.quarantined.append(
             {"batch_id": path.name, "contract": (m or {}).get("contract"), "reasons": reasons}
+        )
+
+    def quarantine_conflicts(self, path: Path, m: dict, c, out: pa.Table, known: _Known) -> None:
+        """Refuse a batch that contradicts published rows, and show the first of them."""
+        n, limit = len(known.conflicts), self.cfg.quarantine_sample_rows
+        sample, error = None, None
+        if limit:
+            try:
+                rows = _conflict_sample(self.con, c, out, known.conflicts, limit)
+                sample = {
+                    "run_id": self.rep.run_id,
+                    "conflicts": n,
+                    "shown": len(rows),
+                    "rows": rows,
+                }
+            except Exception as exc:  # noqa: BLE001 — a help to the operator, never the outcome
+                error = type(exc).__name__  # the type only: a message may quote a value
+        self.quarantine(
+            path, m, [f"conflicting_republish:{n}"], conflicts=sample, conflicts_error=error
         )
 
     def one(self, path: Path, m: dict) -> None:
@@ -690,17 +813,23 @@ class _Run:
             eids = [None] * t.num_rows
         out = t.add_column(0, "entity_id", pa.array(eids, pa.string()))
         out = out.append_column("batch_id", pa.array([bid] * t.num_rows, pa.string()))
-        new, skipped, conflicts, (lost, lost_columns) = _split_known(self.con, c, out)
-        if conflicts:
-            return self.quarantine(path, m, [f"conflicting_republish:{conflicts}"])
+        known = _split_known(self.con, c, out)
+        if known.conflicts:
+            return self.quarantine_conflicts(path, m, c, out, known)
+        new, skipped = known.new, known.skipped
         self.commit(c, m, bid, new, new_links, state, rows_hash, skipped)
         for eid, scheme, value, _, _ in new_links:
             self.links[(scheme, value)] = eid
         # Committed: report it as published before the move, so a failed move cannot hide it.
         self.rep.skipped_rows += skipped
-        if lost:
+        if known.lost:
             self.rep.dropped_enrichments.append(
-                {"batch_id": bid, "contract": c.table_name, "rows": lost, "columns": lost_columns}
+                {
+                    "batch_id": bid,
+                    "contract": c.table_name,
+                    "rows": known.lost,
+                    "columns": list(known.lost_columns),
+                }
             )
         self.rep.published.append(
             {
@@ -711,6 +840,7 @@ class _Run:
             }
         )
         try:
+            (path / CONFLICTS).unlink(missing_ok=True)  # of an earlier refusal, moved back
             _move(path, self.cfg.landing, "_published", path.parent.name, bid, self.rep.run_id)
         except OSError as exc:
             # Not a batch failure (its rows are in the lake): the next run files it under
