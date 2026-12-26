@@ -101,8 +101,15 @@ Every other contract keeps its version, its fingerprint and its approval.
 
 1. Stop every producer. Publish `landing/` with the old version until it is empty, and move out of it
    what cannot publish. Dump the catalogue.
-2. Set the store to 0.6.0 (`OPEN_DATA_STORE_REF` on the NAS stack) and the producers to releases that
-   require it (market-data 0.3.0, a company-corpus release that writes `sic`), in the same step.
+2. In the same step, set the store and every producer to 0.6.0:
+   - the store stack: `OPEN_DATA_STORE_REF`, with the 0.6.0 `compose.yaml` (the older one still works, but
+     keeps the password in the catalogue string and has no `OPEN_DATA_STORE_EXTRA_PACKAGES`);
+   - **every package installed beside the store** (`OPEN_DATA_STORE_EXTRA_PACKAGES`, e.g. macro-data) at a
+     version that accepts 0.6.0. One that still asks for `<0.6` makes `install` fail, and neither the
+     approvals nor `publish` run: check it before you start;
+   - the producers: market-data 0.3.0, and any other in an environment that holds open-data-store 0.6.0.
+     company-corpus on an older one writes `entity_observations` 1.0.0: that batch is quarantined and
+     the facts of its new issuers follow (`unknown_entity`).
 3. From 0.4.x only: add `instrument_profiles:1 catalog_members:1` to `OPEN_DATA_STORE_APPROVE`, with
    `OPEN_DATA_STORE_APPROVED_BY`, before a producer lands them.
 4. Start the store with an empty `landing/` first: `open-data-store contracts list` prints the versions
@@ -123,13 +130,16 @@ forward. Restore the dump only to undo what was published since.
   no file; a value that is not a whole number of 0 or more stops the command. The compose recipe does
   not pass the variable: add it to the `publish` service to change the default. The file holds values
   of the store: keep `landing/_quarantine/` as private as the batches. Quarantined batches from before
-  the upgrade get no file; one moved back to `landing/` and refused again does.
+  the upgrade get no file; one moved back to `landing/` and refused again does. A producer that
+  publishes itself (the market-data job) reads the variable from its own environment.
 - `publish --tables` leaves a fact batch pending (exit 1) instead of quarantining it (exit 3) when its
   entities may be in an identity batch the run leaves out.
 - An error on one batch that is not a database error no longer ends the run: the batch stays in
   `landing/`, listed under `errors` (exit 1), and the others publish.
 - The run report has a `dropped_enrichments` list. `OPEN_DATA_STORE_DROPPED_ENRICHMENTS_DEGRADE=1` makes
   such a run exit 3; the default keeps exit 0.
+- From 0.4.x only: a batch of a contract no installed package declares stays in `landing/`
+  (`unknown_contract`, exit 1) instead of being quarantined (exit 3).
 - The compose recipe passes the publisher's password as `PGPASSWORD`, no longer inside
   `OPEN_DATA_STORE_CATALOG`. Same `.env` keys.
 
