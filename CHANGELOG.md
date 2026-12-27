@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (after 0.5.0)
+## 0.6.0 (2026-12-27)
+
+Upgrading, from 0.5.0 or straight from 0.4.x: `docs/MIGRATION.md`, "0.6.0".
 
 - A batch refused with `conflicting_republish` now shows its rows: `conflicts.json`, beside
   `reason.json` in `landing/_quarantine/<table>/<batch>/`, gives for the first conflicting rows the
@@ -74,7 +76,7 @@
   when the password's end is uncertain, as for attach errors. Queries run directly on `Store.con`
   are not covered.
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-20)
 
 - New standard contracts `instrument_profiles` (what an instrument is: type, legal form, asset
   class, exposure, issuer, index tracked, leverage, inception, status) and `catalog_members`
